@@ -762,6 +762,27 @@ void main_procedure_cl(cache &c, const std::vector<model> &ms, const precalculat
 			}
 			m_ptr->m_num_movable_atoms = m.num_movable_atoms();
 			// std::cout << "m_ptr->m_num_movable_atoms = " << m_ptr->m_num_movable_atoms << std::endl;
+
+			// ---- Scaffold position tethers -> device table ----
+			// The host model's movable-atom indices are built 1:1 into m_cl in the same
+			// order, so a CPU tether index is directly a valid device index (no remapping).
+			// Rides the existing whole-struct upload of m_cl below; no new cudaMalloc.
+			{
+				const std::vector<tether_restraint> &ts_tethers = m.tethers();
+				int nt = (int)ts_tethers.size();
+				if (nt > MAX_NUM_OF_TETHERS) nt = MAX_NUM_OF_TETHERS; // guarded at the CLI layer too
+				m_ptr->num_tethers = nt;
+				for (int i = 0; i < nt; i++)
+				{
+					m_ptr->tether_atom[i] = (int)ts_tethers[i].atom;
+					m_ptr->tether_ref[i][0] = (flo)ts_tethers[i].ref[0];
+					m_ptr->tether_ref[i][1] = (flo)ts_tethers[i].ref[1];
+					m_ptr->tether_ref[i][2] = (flo)ts_tethers[i].ref[2];
+					m_ptr->tether_k[i] = (flo)ts_tethers[i].k;
+					m_ptr->tether_tol[i] = (flo)ts_tethers[i].tol;
+				}
+			}
+
 			size_t m_size = sizeof(m_cl);
 
 			// printf("LCF-DEBUG the m_ptr-773: %d \n",m_ptr->atoms[1].types[3]);

@@ -33,6 +33,7 @@ typedef float flo;
 #define MAX_NUM_OF_FLEX_TORSION 1
 #define MAX_NUM_OF_RIGID 48
 #define MAX_NUM_OF_ATOMS 128
+#define MAX_NUM_OF_TETHERS 32
 #define SIZE_OF_MOLEC_STRUC ((3 + 4 + MAX_NUM_OF_LIG_TORSION + MAX_NUM_OF_FLEX_TORSION + 1) * sizeof(flo))
 #define SIZE_OF_CHANGE_STRUC ((3 + 3 + MAX_NUM_OF_LIG_TORSION + MAX_NUM_OF_FLEX_TORSION + 1) * sizeof(flo))
 #define MAX_HESSIAN_MATRIX_SIZE ((6 + MAX_NUM_OF_LIG_TORSION + MAX_NUM_OF_FLEX_TORSION) * (6 + MAX_NUM_OF_LIG_TORSION + MAX_NUM_OF_FLEX_TORSION + 1) / 2)
@@ -191,6 +192,15 @@ typedef struct
 	m_coords_cl m_coords;		 // flo coords[128][3];
 	m_minus_forces minus_forces; // flo coords[128][3];
 	ligand_cl ligand;
+	// ---- Scaffold position tethers (flat-bottom quadratic restraints) ----
+	// Appended at the END of m_cl on purpose: every pre-existing member keeps its byte
+	// offset, so an untethered run (num_tethers == 0) behaves exactly like stock. Rides
+	// the existing whole-struct host->device upload; no new cudaMalloc, no new kernel arg.
+	int num_tethers;
+	int tether_atom[MAX_NUM_OF_TETHERS];
+	flo tether_ref[MAX_NUM_OF_TETHERS][3];
+	flo tether_k[MAX_NUM_OF_TETHERS];
+	flo tether_tol[MAX_NUM_OF_TETHERS];
 } m_cl;
 
 typedef struct
