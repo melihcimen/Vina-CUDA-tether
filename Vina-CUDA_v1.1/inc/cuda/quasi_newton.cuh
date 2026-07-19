@@ -1309,6 +1309,25 @@ __device__ flo m_eval_deriv(			output_type_cl*		c,
 		}
 	POT_deriv(&m->minus_forces, &m->ligand.rigid, &m->m_coords, g);
 
+	// ---- DIHEDRAL TETHER: flat-bottom torsion-angle restraint (single-thread variant) ----
+	// Injected AFTER POT_deriv, where g->lig_torsion[] is live -- the GPU analog of the CPU
+	// quasi_newton_aux site. Reads conf value c->lig_torsion[], adds +dE/dtheta to g->lig_torsion[]
+	// (BFGS descends -grad -> pulls toward ref). delta wrapped by normalize_angle.
+	// num_dihedral_tethers == 0 -> loop never runs -> stock behavior.
+	for (int di = 0; di < m->num_dihedral_tethers; di++) {
+		int tj = m->dihedral_torsion[di];
+		if (tj < 0 || tj >= m->ligand.rigid.num_children) continue; // out of range: ignore
+		flo delta = c->lig_torsion[tj] - m->dihedral_ref[di];
+		normalize_angle(&delta);
+		flo ad = fabs(delta);
+		flo dtol = m->dihedral_tol[di];
+		if (ad > dtol) {
+			flo excess = ad - dtol;
+			e += m->dihedral_k[di] * excess * excess;
+			g->lig_torsion[tj] += 2.0f * m->dihedral_k[di] * excess * (delta > 0.0f ? 1.0f : -1.0f);
+		}
+	}
+
 	return e;
 }
 
@@ -1387,6 +1406,27 @@ __device__ flo m_eval_deriv_update(		output_type_cl*		c,
 	__syncthreads();
 	POT_deriv_update(minus_forces, m_gpu_rigid, m_coords, g, threadNumInBlock, threadsPerBlock);
 
+	// ---- DIHEDRAL TETHER (cooperative variant) ----
+	// M2 rule: the ENERGY term is added on EVERY thread (keep the returned e uniform across the
+	// block, else the coop line search diverges on *f -> barrier deadlock); the shared-memory
+	// gradient write g->lig_torsion[] is serialized on thread 0. c->lig_torsion read is race-free.
+	__syncthreads();
+	for (int di = 0; di < m->num_dihedral_tethers; di++) {
+		int tj = m->dihedral_torsion[di];
+		if (tj < 0 || tj >= m_gpu_rigid->num_children) continue;
+		flo delta = c->lig_torsion[tj] - m->dihedral_ref[di];
+		normalize_angle(&delta);
+		flo ad = fabs(delta);
+		flo dtol = m->dihedral_tol[di];
+		if (ad > dtol) {
+			flo excess = ad - dtol;
+			e += m->dihedral_k[di] * excess * excess;          // all threads -> e uniform
+			if (threadNumInBlock == 0)                          // thread 0 writes shared gradient
+				g->lig_torsion[tj] += 2.0f * m->dihedral_k[di] * excess * (delta > 0.0f ? 1.0f : -1.0f);
+		}
+	}
+	__syncthreads();
+
 	return e;
 }
 
@@ -1448,6 +1488,21 @@ __device__ flo m_eval_deriv_optimized(		output_type_cl*		c,
 			}
 		}
 	POT_deriv_optimized(minus_forces, m_gpu_rigid, m_coords, g);
+
+	// ---- DIHEDRAL TETHER (single-thread _optimized variant; plain-BFGS / --rilc_bfgs 0 path) ----
+	for (int di = 0; di < m->num_dihedral_tethers; di++) {
+		int tj = m->dihedral_torsion[di];
+		if (tj < 0 || tj >= m_gpu_rigid->num_children) continue;
+		flo delta = c->lig_torsion[tj] - m->dihedral_ref[di];
+		normalize_angle(&delta);
+		flo ad = fabs(delta);
+		flo dtol = m->dihedral_tol[di];
+		if (ad > dtol) {
+			flo excess = ad - dtol;
+			e += m->dihedral_k[di] * excess * excess;
+			g->lig_torsion[tj] += 2.0f * m->dihedral_k[di] * excess * (delta > 0.0f ? 1.0f : -1.0f);
+		}
+	}
 
 	return e;
 }

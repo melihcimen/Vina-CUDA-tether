@@ -782,6 +782,20 @@ void main_procedure_cl(cache &c, const std::vector<model> &ms, const precalculat
 					m_ptr->tether_tol[i] = (flo)ts_tethers[i].tol;
 				}
 			}
+			// ---- Dihedral (torsion-angle) tethers -> device table ----
+			{
+				const std::vector<dihedral_restraint> &ds = m.dihedral_tethers();
+				int nd = (int)ds.size();
+				if (nd > MAX_NUM_OF_DIHEDRAL_TETHERS) nd = MAX_NUM_OF_DIHEDRAL_TETHERS;
+				m_ptr->num_dihedral_tethers = nd;
+				for (int i = 0; i < nd; i++)
+				{
+					m_ptr->dihedral_torsion[i] = (int)ds[i].torsion_index;
+					m_ptr->dihedral_ref[i] = (flo)ds[i].ref;   // radians
+					m_ptr->dihedral_k[i] = (flo)ds[i].k;
+					m_ptr->dihedral_tol[i] = (flo)ds[i].tol;   // radians
+				}
+			}
 
 			size_t m_size = sizeof(m_cl);
 
