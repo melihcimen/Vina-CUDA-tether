@@ -1,0 +1,73 @@
+diff --git a/Vina-CUDA_v1.1/inc/cuda/mutate_conf.cuh b/Vina-CUDA_v1.1/inc/cuda/mutate_conf.cuh
+index 72285b8..9a4ae5a 100755
+--- a/Vina-CUDA_v1.1/inc/cuda/mutate_conf.cuh
++++ b/Vina-CUDA_v1.1/inc/cuda/mutate_conf.cuh
+@@ -124,12 +124,18 @@ __device__ inline void quaternion_normalize_approx(flo* q, flo epsilon_fl) {
+ 	// Omit one assert()
+ 	if (fabs(s - 1) >= TOLERANCE){
+ 		const flo a = sqrt(s);
+-		if (a <= epsilon_fl) printf("\nmutate: quaternion_normalize_approx ERROR!"); // Replace assert(a > epsilon_fl);
++		if (!(a > epsilon_fl)) {
++			// Degenerate (near-zero / NaN) quaternion. Dividing here gives 0*(1/0)=NaN which
++			// propagates to the coordinates and crashes. Fall back to the identity rotation.
++			// (Never triggers for plain BFGS: its steps stay <=1 so quaternions stay unit;
++			// this fires only under the cooperative RILC path's large steps.)
++			q[0] = 1; q[1] = 0; q[2] = 0; q[3] = 0;
++			return;
++		}
+ 		for (int i = 0; i < 4; i += 2) {
+ 			q[i] *= (1 / a);
+ 			q[i+1] *= (1 / a);
+ 		}
+-		if (quaternion_is_normalized(q) != true)printf("\nmutate: quaternion_normalize_approx() ERROR!");// Replace assert(quaternion_is_normalized(q));
+ 	}else
+ 	{
+ 		//printf("fabs(s - 1) < TOLERANCE)");
+@@ -331,8 +337,13 @@ __device__ void mutate_conf_cl_update(const		int				step,
+ 				{
+ 					rotation[i] = amplitude / gr * random_inside_sphere_map[index][i];
+ 				}
+-				    __syncthreads();	
+-					quaternion_increment(c->orientation, rotation, epsilon_fl);		
++				    __syncthreads();
++					// Serialize on thread 0: c->orientation is BLOCK-SHARED and all threads run
++					// this cooperative mutate; a concurrent read-modify-write of the shared
++					// quaternion races (same (0,0,0,0)->NaN failure mode as the line search).
++					if (threadNumInBlock == 0)
++						quaternion_increment(c->orientation, rotation, epsilon_fl);
++					__syncthreads();
+ 			}
+ 			return;
+ 		}
+diff --git a/Vina-CUDA_v1.1/inc/cuda/quasi_newton.cuh b/Vina-CUDA_v1.1/inc/cuda/quasi_newton.cuh
+index 24db483..a8eb700 100755
+--- a/Vina-CUDA_v1.1/inc/cuda/quasi_newton.cuh
++++ b/Vina-CUDA_v1.1/inc/cuda/quasi_newton.cuh
+@@ -1824,8 +1824,17 @@ __device__ int line_search_lewisoverton_update(			m_cl* 			m_cl_gpu,
+ 	while (true)
+ 	{
+ 		//output_type_cl_init_with_output(x, xp);
+-		*x = *xp;
+-		output_type_cl_increment(x, d, *stp, epsilon_fl, torsion_size);
++		// Serialize the conf update on thread 0. x is BLOCK-SHARED and every thread runs this
++		// cooperative line search; letting all threads read-modify-write x->orientation via
++		// quaternion_increment (a non-atomic multi-step RMW) races and, under RILC's large
++		// step-doubling, corrupts the quaternion to exactly (0,0,0,0) -> normalize divides by
++		// |q|=0 -> 0*(1/0)=NaN -> crash (untethered, every seed). Thread 0 does the whole
++		// increment, __syncthreads publishes it, then all threads run the cooperative eval.
++		if (threadNumInBlock == 0) {
++			*x = *xp;
++			output_type_cl_increment(x, d, *stp, epsilon_fl, torsion_size);
++		}
++		__syncthreads();
+ 		/* Evaluate the function and gradient values. */
+ 		*f = m_eval_deriv_update(x,
+ 			g,
+@@ -1842,6 +1851,7 @@ __device__ int line_search_lewisoverton_update(			m_cl* 			m_cl_gpu,
+ 			grids_cuda
+ 		);
+ 		++count;
++		if (threadNumInBlock==0 && !isfinite(*f)) printf("NANF blk%d count=%d stp=%g f=%g\n", blockIdx.x, count, *stp, *f);
+ 		/* Check the Armijo condition. */
+ 		if (*f > finit + *stp * dgtest)
+ 		{
