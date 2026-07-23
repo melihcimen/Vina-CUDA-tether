@@ -934,6 +934,7 @@ int main(int argc, char *argv[])
 		int thread = 1000; // lcf-debug 8000 ==1000
 		// std::string ligand_directory, output_directory, opencl_binary_path; //lcf-debug
 		std::string ligand_directory, output_directory;
+		std::string ref_dir; // [--ligand_directory] per-ligand tether refs paired by filename stem
 		// opencl_binary_path = "."; //lcf-debug
 		int rilc_bfgs = 1;
 
@@ -973,7 +974,7 @@ int main(int argc, char *argv[])
 		// --prepare_tether --prepare_batch (STEP 3) + --cluster_ligands (STEP 1), non-docking
 		bool pt_batch = false;
 		std::string pt_analogs, pt_out_dir;
-		bool cluster_ligands = false, cl_strict = false;
+		bool cluster_ligands = false, cl_strict = false, cl_rigid_core = false;
 		std::string cl_database, cl_out_clusters, cl_core_dir;
 		int cl_min_core = 3, cl_max_core = 64;
 		double cl_sim = 1.0;
@@ -981,7 +982,7 @@ int main(int argc, char *argv[])
 		positional_options_description positional; // remains empty
 
 		options_description inputs("Input");
-		inputs.add_options()("receptor", value<std::string>(&rigid_name), "rigid part of the receptor (PDBQT)")("flex", value<std::string>(&flex_name), "flexible side chains, if any (PDBQT)")("ligand", value<std::string>(&ligand_name), "ligand (PDBQT)")("ligand_directory", value<std::string>(&ligand_directory), "ligand directory, if virtual screening is needed")("output_directory", value<std::string>(&output_directory), "output directory, if virtual screening is needed")("thread", value<int>(&thread), "the number of computing lanes in Vina-GPU")("search_depth", value<int>(&search_depth), "the number of search depth in monte carlo")
+		inputs.add_options()("receptor", value<std::string>(&rigid_name), "rigid part of the receptor (PDBQT)")("flex", value<std::string>(&flex_name), "flexible side chains, if any (PDBQT)")("ligand", value<std::string>(&ligand_name), "ligand (PDBQT)")("ligand_directory", value<std::string>(&ligand_directory), "ligand directory, if virtual screening is needed")("output_directory", value<std::string>(&output_directory), "output directory, if virtual screening is needed")("ref_dir", value<std::string>(&ref_dir), "[--ligand_directory] directory of <stem>_ref.txt tether references; each ligand is paired by filename stem (missing ref -> blind-docked, flagged). The tethered GPU screen.")("thread", value<int>(&thread), "the number of computing lanes in Vina-GPU")("search_depth", value<int>(&search_depth), "the number of search depth in monte carlo")
 			//("opencl_binary_path", value<std::string>(&opencl_binary_path)->default_value(opencl_binary_path), "opencl precompiled binary file path")  //lcf-debug
 			("rilc_bfgs", value<int>(&rilc_bfgs)->default_value(rilc_bfgs), "rilc_bfgs enable or not");
 		// options_description search_area("Search area (required, except with --score_only)");
@@ -1034,6 +1035,7 @@ int main(int argc, char *argv[])
 			("max_core", value<int>(&cl_max_core)->default_value(64), "[--cluster_ligands] maximum core heavy-atom count")
 			("sim", value<double>(&cl_sim)->default_value(1.0), "[--cluster_ligands] minimum shared-core fraction to merge near-scaffolds; 1.0 = exact only")
 			("cluster_strict", bool_switch(&cl_strict), "[--cluster_ligands] also require bond order/aromatic in core matching")
+			("rigid_core", bool_switch(&cl_rigid_core), "[--cluster_ligands] also emit a RIGID sub-core per cluster (largest connected aromatic/sp2 component, dropping sp3 flexible linkers); with --core_dir writes cluster_<id>_rigidcore.mol2")
 			;
 		options_description config("Configuration file (optional)");
 		config.add_options()("config", value<std::string>(&config_name), "the above options can be put here");
@@ -1122,6 +1124,7 @@ int main(int argc, char *argv[])
 			cl.max_core = cl_max_core;
 			cl.sim = cl_sim;
 			cl.strict_bonds = cl_strict;
+			cl.rigid_core   = cl_rigid_core;
 			return run_cluster_ligands(cl);
 		}
 
@@ -1325,9 +1328,23 @@ int main(int argc, char *argv[])
 			try
 			{
 				ms.push_back(parse_bundle(rigid_name_opt, flex_name_opt, ligand_names[i]));
-				// Attach tethers now that the ligand is parsed (coordinate refs resolve against the
-				// INPUT pose; the resulting movable-atom indices are copied into the device table).
-				apply_tethers(ms.back(), tether_file, tether_reference, tether_k, tether_tol, verbosity);
+				// Per-ligand tether pairing for the tethered GPU screen: if --ref_dir is set, pair
+				// this ligand by filename stem with ref_dir/<stem>_ref.txt (missing -> blind, flagged);
+				// otherwise fall back to the global --tether_reference. Coordinate refs resolve against
+				// the INPUT pose; the resulting movable-atom indices ride the per-model device table.
+				std::string this_ref = tether_reference;
+				if (!ref_dir.empty()) {
+					std::string p = ligand_names[i][0];
+					std::string::size_type slash = p.find_last_of("/\\");
+					std::string base = (slash == std::string::npos) ? p : p.substr(slash + 1);
+					std::string::size_type dot = base.rfind(".pdbqt");
+					std::string stem = (dot == std::string::npos) ? base : base.substr(0, dot);
+					std::string cand = ref_dir + "/" + stem + "_ref.txt";
+					std::ifstream rf(cand.c_str());
+					if (rf.good()) { this_ref = cand; }
+					else { this_ref = ""; if (verbosity > 0) std::cout << "  [blind] no ref for " << stem << "\n"; }
+				}
+				apply_tethers(ms.back(), tether_file, this_ref, tether_k, tether_tol, verbosity);
 				// Dihedral (torsion-angle) tethers: read the file, add to the model.
 				if (!dihedral_tether_file.empty()) {
 					std::vector<dihedral_restraint> dts =
