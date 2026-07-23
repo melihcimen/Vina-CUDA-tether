@@ -17,7 +17,9 @@ LIB3=-lm -lpthread
 LIB_PATH=-L/usr/lib/x86_64-linux-gnu
 SRC=./lib/*.cpp
 SRC_CUDA = ./inc/cuda/kernel1.cu ./inc/cuda/kernel2.cu 
-MACRO=$(GRID_DIM) #-DDISPLAY_SUCCESS -DDISPLAY_ADDITION_INFO
+MACRO=$(GRID_DIM) -DBOOST_TIMER_ENABLE_DEPRECATED #-DDISPLAY_SUCCESS -DDISPLAY_ADDITION_INFO
+# BOOST_TIMER_ENABLE_DEPRECATED: system Boost 1.83 hard-errors on the deprecated
+# <boost/timer.hpp> this codebase includes; this suppresses that (env fix, not logic).
 
 all:out
 out:./main/main.cpp
