@@ -6,15 +6,21 @@ GRID_DIM=-DGRID_DIM1=64 -DGRID_DIM2=128
 DOCKING_BOX_SIZE=-DSMALL_BOX
 
 # Should not be modified
-# Adapted for system Boost 1.83 (headers in /usr/include, libs in /usr/lib/x86_64-linux-gnu):
-# link -lboost_thread instead of compiling boost's thread.cpp/once.cpp from a source tree.
-BOOST_INC_PATH=-I/usr/include
+# Env-compat for the upgraded host (system Boost 1.90 + system gcc 15; nvcc 12.6 host = conda gcc 13.4):
+#  1. BOOST_INC_PATH points at a boost-ONLY dir (a symlink boost -> /usr/include/boost), NOT /usr/include.
+#     Adding -I/usr/include would drag the system glibc's <pthread.h> ahead of the conda toolchain's own
+#     glibc headers, and the conda libstdc++ then fails on __GTHREAD_COND_INIT. Isolating boost avoids that.
+#  2. LIB1 drops -lboost_system: Boost.System has been header-only since 1.69, so 1.90 ships no such lib.
+#  3. LIB2 forces the conda runtime libstdc++.so.6 (which exports __cxa_call_terminate@CXXABI_1.3.15 that
+#     the system libboost_thread needs) via -l:; the conda gcc-tree link-time libstdc++ lacks that symbol.
+#  4. LIB_PATH lists the conda lib dir first (for that libstdc++.so.6) then /usr/lib for the boost .so's.
+BOOST_INC_PATH=-I/home/melih/Vina-CUDA/boost_inc
 VINA_GPU_INC_PATH=-I$(WORK_DIR)/lib -I$(WORK_DIR)/inc/ -I$(WORK_DIR)/inc/cuda
 OPENCL_INC_PATH=
-LIB1=-lboost_program_options -lboost_system -lboost_filesystem -lboost_thread
-LIB2=-lstdc++ -lstdc++fs
+LIB1=-lboost_program_options -lboost_filesystem -lboost_thread
+LIB2=-l:libstdc++.so.6 -lstdc++fs
 LIB3=-lm -lpthread
-LIB_PATH=-L/usr/lib/x86_64-linux-gnu
+LIB_PATH=-L/home/melih/cuda126/lib -L/usr/lib/x86_64-linux-gnu
 SRC=./lib/*.cpp
 SRC_CUDA = ./inc/cuda/kernel1.cu ./inc/cuda/kernel2.cu 
 MACRO=$(GRID_DIM) -DBOOST_TIMER_ENABLE_DEPRECATED #-DDISPLAY_SUCCESS -DDISPLAY_ADDITION_INFO

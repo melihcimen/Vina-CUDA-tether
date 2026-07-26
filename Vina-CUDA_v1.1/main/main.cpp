@@ -28,7 +28,8 @@
 #include <boost/program_options.hpp>
 #include <boost/filesystem/fstream.hpp>
 #include <boost/filesystem/exception.hpp>
-#include <boost/filesystem/convenience.hpp> // filesystem::basename
+// <boost/filesystem/convenience.hpp> removed in Boost 1.90; it was included for
+// filesystem::basename but that helper is never used here (env-compat fix, not logic).
 #include <boost/thread/thread.hpp>			// hardware_concurrency // FIXME rm ?
 #include "parse_pdbqt.h"
 #include "parallel_mc.h"
@@ -50,6 +51,7 @@
 #include "cluster.h"         // --cluster_ligands (non-docking scaffold clusterer)
 #include "kernel2.h"         // MAX_NUM_OF_TETHERS (device tether-table capacity)
 #include <fstream>
+#include <sstream>
 #include <iomanip>
 #include <limits>
 #include <boost/algorithm/string.hpp>
@@ -935,6 +937,7 @@ int main(int argc, char *argv[])
 		// std::string ligand_directory, output_directory, opencl_binary_path; //lcf-debug
 		std::string ligand_directory, output_directory;
 		std::string ref_dir; // [--ligand_directory] per-ligand tether refs paired by filename stem
+		std::string screen_out_table; // [--ligand_directory] CSV results table path
 		// opencl_binary_path = "."; //lcf-debug
 		int rilc_bfgs = 1;
 
@@ -982,7 +985,7 @@ int main(int argc, char *argv[])
 		positional_options_description positional; // remains empty
 
 		options_description inputs("Input");
-		inputs.add_options()("receptor", value<std::string>(&rigid_name), "rigid part of the receptor (PDBQT)")("flex", value<std::string>(&flex_name), "flexible side chains, if any (PDBQT)")("ligand", value<std::string>(&ligand_name), "ligand (PDBQT)")("ligand_directory", value<std::string>(&ligand_directory), "ligand directory, if virtual screening is needed")("output_directory", value<std::string>(&output_directory), "output directory, if virtual screening is needed")("ref_dir", value<std::string>(&ref_dir), "[--ligand_directory] directory of <stem>_ref.txt tether references; each ligand is paired by filename stem (missing ref -> blind-docked, flagged). The tethered GPU screen.")("thread", value<int>(&thread), "the number of computing lanes in Vina-GPU")("search_depth", value<int>(&search_depth), "the number of search depth in monte carlo")
+		inputs.add_options()("receptor", value<std::string>(&rigid_name), "rigid part of the receptor (PDBQT)")("flex", value<std::string>(&flex_name), "flexible side chains, if any (PDBQT)")("ligand", value<std::string>(&ligand_name), "ligand (PDBQT)")("ligand_directory", value<std::string>(&ligand_directory), "ligand directory, if virtual screening is needed")("output_directory", value<std::string>(&output_directory), "output directory, if virtual screening is needed")("ref_dir", value<std::string>(&ref_dir), "[--ligand_directory] directory of <stem>_ref.txt tether references; each ligand is paired by filename stem (missing ref -> blind-docked, flagged). The tethered GPU screen.")("out_table", value<std::string>(&screen_out_table), "[--ligand_directory] CSV results table (id,tethered,affinity,num_modes,status). The screen is resumable: a ligand whose <stem>_out.pdbqt already exists is skipped.")("thread", value<int>(&thread), "the number of computing lanes in Vina-GPU")("search_depth", value<int>(&search_depth), "the number of search depth in monte carlo")
 			//("opencl_binary_path", value<std::string>(&opencl_binary_path)->default_value(opencl_binary_path), "opencl precompiled binary file path")  //lcf-debug
 			("rilc_bfgs", value<int>(&rilc_bfgs)->default_value(rilc_bfgs), "rilc_bfgs enable or not");
 		// options_description search_area("Search area (required, except with --score_only)");
@@ -1298,17 +1301,23 @@ int main(int argc, char *argv[])
 				out_dir = ligand_directory + "_out";
 
 			std::experimental::filesystem::create_directory(out_dir);
+			int resumed_skips = 0;
 			for (const auto &entry : std::experimental::filesystem::directory_iterator(ligand_directory))
 			{
-				std::vector<std::string> tmp = {entry.path().string()};
-				ligand_names.push_back(tmp);
-				std::string delimiter1 = ".pdbqt";
-				std::string delimiter2 = ligand_directory;
 				std::string tmp2 = entry.path().string();
+				if (tmp2.size() < 6 || tmp2.substr(tmp2.size() - 6) != ".pdbqt") continue; // only *.pdbqt
+				std::string delimiter1 = ".pdbqt";
 				std::string tmp3 = tmp2.substr(0, tmp2.find(delimiter1)) + "_out.pdbqt";
 				std::string tmp4 = out_dir + tmp3.substr(ligand_directory.length(), tmp3.length());
+				// Resumable: skip a ligand whose output already exists (a 100k screen is ~50 h, so an
+				// interruption must not force a restart from scratch).
+				if (std::experimental::filesystem::exists(tmp4)) { ++resumed_skips; continue; }
+				std::vector<std::string> tmp = {tmp2};
+				ligand_names.push_back(tmp);
 				out_names.push_back(tmp4);
 			}
+			if (resumed_skips > 0)
+				std::cout << "Resuming: " << resumed_skips << " ligand(s) already docked, skipped\n";
 			std::cout << "Output will be in the directory " << out_dir << std::endl;
 		}
 		else
@@ -1323,6 +1332,7 @@ int main(int argc, char *argv[])
 		doing(verbosity, "Reading input", log);
 		std::vector<model> ms;
 		std::vector<std::string> out_names_valid;
+		std::vector<char> tethered_valid;   // per valid ligand: did a tether attach? (for the CSV)
 		for (int i = 0; i < ligand_names.size(); i++)
 		{
 			try
@@ -1358,10 +1368,24 @@ int main(int argc, char *argv[])
 					}
 				}
 				out_names_valid.push_back(out_names[i]);
+				tethered_valid.push_back(ms.back().has_tethers() ? 1 : 0);
 			}
 			catch (parse_error &e)
 			{
+				// The model may have been parsed before a later failure -- keep ms and
+				// out_names_valid in lock-step by dropping the half-added model.
+				if (ms.size() > out_names_valid.size()) ms.pop_back();
 				std::cerr << "\nParse error on line " << e.line << " in file \"" << e.file.string() << "\": " << e.reason << '\n';
+				continue;
+			}
+			catch (std::exception &e)
+			{
+				// Per-ligand failure isolation: a tether-resolve failure (input pose not near the
+				// reference) or any other setup error is recorded and skipped -- one bad ligand must
+				// not abort a database screen. Drop the half-added model to stay in lock-step.
+				if (ms.size() > out_names_valid.size()) ms.pop_back();
+				std::cerr << "\n[skip] " << (i < ligand_names.size() ? ligand_names[i][0] : std::string("?"))
+				          << " : " << e.what() << "\n";
 				continue;
 			}
 		}
@@ -1382,6 +1406,38 @@ int main(int argc, char *argv[])
 					   gd, exhaustiveness,
 					   weights,
 					   cpu, seed, verbosity, max_modes_sz, energy_range, log, search_depth, thread, ligand_names, rilc_bfgs);
+
+		// ---- Results table (id,tethered,affinity,num_modes,status) for the screen ----
+		// Written after docking by parsing each written pose (the batch writes all outputs); the
+		// per-ligand `tethered` flag was recorded when the model was built. Appends so a resumed run
+		// extends the table rather than truncating it.
+		if (!screen_out_table.empty()) {
+			bool existed = std::experimental::filesystem::exists(screen_out_table);
+			std::ofstream tbl(screen_out_table.c_str(), std::ios::app);
+			if (tbl) {
+				if (!existed) tbl << "id,tethered,affinity,num_modes,status\n";
+				for (size_t k = 0; k < out_names_valid.size(); ++k) {
+					std::string op = out_names_valid[k];
+					std::string::size_type slash = op.find_last_of("/\\");
+					std::string base = (slash == std::string::npos) ? op : op.substr(slash + 1);
+					std::string::size_type suf = base.rfind("_out.pdbqt");
+					std::string id = (suf == std::string::npos) ? base : base.substr(0, suf);
+					double best = 0; int nmodes = 0; bool got = false;
+					std::ifstream pf(op.c_str());
+					std::string ln;
+					while (std::getline(pf, ln))
+						if (ln.compare(0, 19, "REMARK VINA RESULT:") == 0) {
+							++nmodes;
+							if (!got) { std::istringstream ss(ln.substr(19)); ss >> best; got = true; }
+						}
+					int teth = (k < tethered_valid.size()) ? (int)tethered_valid[k] : 0;
+					tbl << id << ',' << teth << ',';
+					if (got) tbl << std::fixed << std::setprecision(3) << best; else tbl << "NA";
+					tbl << ',' << nmodes << ',' << (got ? "ok" : "no_pose") << '\n';
+				}
+				std::cout << "wrote results table " << screen_out_table << " (" << out_names_valid.size() << " rows)\n";
+			}
+		}
 	}
 	catch (file_error &e)
 	{
