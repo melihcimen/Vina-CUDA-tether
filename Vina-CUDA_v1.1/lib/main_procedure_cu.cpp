@@ -585,14 +585,16 @@ void main_procedure_cl(cache &c, const std::vector<model> &ms, const precalculat
 			rand_maps_ptrs[ligand_count] = (random_maps *)malloc(sizeof(random_maps));
 			random_maps *rand_maps_ptr = rand_maps_ptrs[ligand_count];
 
-#pragma omp parallel for
+			// NOT parallelised on purpose: these loops draw from the single shared `generator`,
+			// so an `omp parallel for` here is a data race on the mt19937 state and would destroy
+			// --seed reproducibility (the device's whole stochastic input is these maps).
 			for (int i = 0; i < MAX_NUM_OF_RANDOM_MAP; i++)
 			{
 				rand_maps_ptr->int_map[i] = random_int(0, int(tmp.c.ligands[0].torsions.size()), generator);
 				rand_maps_ptr->pi_map[i] = random_fl(-pi, pi, generator);
 			}
 
-#pragma omp parallel for
+			// NOT parallelised: shared `generator` (see above).
 			for (int i = 0; i < MAX_NUM_OF_RANDOM_MAP; i++)
 			{
 				vec rand_coords = random_inside_sphere(generator);
@@ -607,7 +609,8 @@ void main_procedure_cl(cache &c, const std::vector<model> &ms, const precalculat
 			ric_ptrs[ligand_count] = (output_type_cl *)malloc(par.mc.thread * sizeof(output_type_cl));
 			output_type_cl *ric_ptr = ric_ptrs[ligand_count];
 
-#pragma omp parallel for
+			// NOT parallelised: draws from the shared `generator` AND mutates the shared `tmp`
+			// conformation, so parallelising it races on both and breaks --seed reproducibility.
 			for (int i = 0; i < par.mc.thread; i++)
 			{
 				tmp.c.randomize(corner1, corner2, generator);
