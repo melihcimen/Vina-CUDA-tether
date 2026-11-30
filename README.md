@@ -1,3 +1,29 @@
+# Vina-CUDA with scaffold restraints
+
+This is a fork of [Vina-CUDA](https://github.com/HPCLab-933/Vina-CUDA) that adds
+restrained docking: part of a ligand can be held near coordinates you supply while the
+rest is searched normally. It is the CUDA port of the feature developed in
+**[AutoDock-Vina-tether](https://github.com/melihcimen/AutoDock-Vina-tether)**, which is
+the entry point. Go there for the method, the flags, the benchmark, the results and the
+limitations. This repository exists so the CUDA engine has the same feature with the
+same flags and the same defaults.
+
+While porting, a shared-memory race was found in upstream's `bfgs_optimized`: five
+arrays were declared `__shared__`, one copy per block, while `--rilc_bfgs 0` runs 32
+independent trajectories per block. Each trajectory now has its own slice.
+`compute-sanitizer --tool racecheck` goes from reporting hazards to 0 hazards,
+`--rilc_bfgs 1` goes from aborting to running, and blind docking success over 72 ligands
+goes from 43/72 to 55/72. That is a defect in upstream code, not in the added feature,
+and it is the largest measured effect in this project.
+
+What is upstream and what was added is listed in [`CHANGES.md`](CHANGES.md). The license
+is upstream's, Apache 2.0, unchanged.
+
+Build instructions, requirements and the original documentation follow below, as
+published by the upstream authors.
+
+---
+
 # Vina-CUDA
 ## Introduction
 In this project, we propose **Vina-CUDA, QuickVina2-CUDA, and QuickVina-W-CUDA** based on [Vina-GPU 2.1, QuickVina2-GPU 2.1, and QuickVina-W-GPU 2.1](https://github.com/DeltaGroupNJUPT/Vina-GPU-2.1), which aims to further enhance Vina-GPU 2.1 and its variants docking speed by optimizing its core algorithms through deep utilization of GPU hardware features, thereby reducing the cost of virtual screening and increasing the efficiency of drug design. 
