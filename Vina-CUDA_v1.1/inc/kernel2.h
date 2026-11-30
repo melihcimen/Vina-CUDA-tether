@@ -54,11 +54,14 @@ typedef float flo;
 #endif
 
 #ifdef MEDIUM_BOX
-// docking box size <= 70x70x70
-#define MAX_NUM_OF_GRID_MI 200
-#define MAX_NUM_OF_GRID_MJ 200
-#define MAX_NUM_OF_GRID_MK 200
-#define MAX_NUM_OF_ATOM_RELATION_COUNT 20000
+// Unified with OpenCL MEDIUM_BOX (docking box up to ~48 A: 128^3 energy grid at 0.375 A
+// spacing covers 47.625 A, and 8000 szv_grid relation cells covers up to 20^3 cells).
+// Upstream Vina-CUDA's 200^3 / 20000 MEDIUM_BOX allocates 4.35 GB grids_cl + 1.60 GB ar_cl
+// (5.95 GB), which exceeds the 6 GB VRAM of the RTX 4050.
+#define MAX_NUM_OF_GRID_MI 128
+#define MAX_NUM_OF_GRID_MJ 128
+#define MAX_NUM_OF_GRID_MK 128
+#define MAX_NUM_OF_ATOM_RELATION_COUNT 8000
 #endif
 
 #ifdef SMALL_BOX

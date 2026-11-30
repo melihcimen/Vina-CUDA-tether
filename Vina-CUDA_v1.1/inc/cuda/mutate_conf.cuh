@@ -124,7 +124,10 @@ __device__ inline void quaternion_normalize_approx(flo* q, flo epsilon_fl) {
 	// Omit one assert()
 	if (fabs(s - 1) >= TOLERANCE){
 		const flo a = sqrt(s);
-		if (a <= epsilon_fl) printf("\nmutate: quaternion_normalize_approx ERROR!"); // Replace assert(a > epsilon_fl);
+		if (!(a > epsilon_fl)) {
+			q[0] = 1; q[1] = 0; q[2] = 0; q[3] = 0;
+			return;
+		}
 		for (int i = 0; i < 4; i += 2) {
 			q[i] *= (1 / a);
 			q[i+1] *= (1 / a);
@@ -331,14 +334,21 @@ __device__ void mutate_conf_cl_update(const		int				step,
 				{
 					rotation[i] = amplitude / gr * random_inside_sphere_map[index][i];
 				}
-				    __syncthreads();	
-					quaternion_increment(c->orientation, rotation, epsilon_fl);		
+				__syncthreads();
+				if (threadNumInBlock == 0)
+					quaternion_increment(c->orientation, rotation, epsilon_fl);
+				__syncthreads();
 			}
 			return;
 		}
 				
 		--which;
-		if (which < lig_torsion_size) { c->lig_torsion[which] = random_fl_pi_map[index]; return; }
+		if (which < lig_torsion_size) {
+			if (threadNumInBlock == 0)
+				c->lig_torsion[which] = random_fl_pi_map[index];
+			__syncthreads();
+			return;
+		}
 		which -= lig_torsion_size;
 
 		if (flex_torsion_size != 0) {

@@ -83,12 +83,11 @@ void print_process()
 
 std::vector<output_type> cl_to_vina(output_type_cl result_ptr[],
 									ligand_atom_coords_cl result_coords_ptr[],
-									int thread, int lig_torsion_size)
+									int thread, int lig_torsion_size, int n_movable_atoms)
 {
 	std::vector<output_type> results_vina;
 	int num_atoms;
 
-#pragma omp parallel for
 	for (int i = 0; i < thread; i++)
 	{
 		output_type_cl tmp = result_ptr[i];
@@ -106,11 +105,16 @@ std::vector<output_type> cl_to_vina(output_type_cl result_ptr[],
 		for (int j = 0; j < lig_torsion_size; j++)
 			tmp_vina.c.ligands[0].torsions.push_back(tmp.lig_torsion[j]);
 		// coords
-		for (int j = 0; j < MAX_NUM_OF_ATOMS; j++)
+		// Use the REAL movable-atom count, not an all-zero sentinel. The device fills
+		// unused slots with (0,0,0), but a genuine heavy atom can land exactly on the
+		// receptor origin; the old sentinel dropped it, the count check below then threw
+		// "atom coords not match!" and killed the whole run. (gemini out-of-lane finding.)
+		const int n_real = (n_movable_atoms > 0 && n_movable_atoms <= MAX_NUM_OF_ATOMS)
+		                   ? n_movable_atoms : MAX_NUM_OF_ATOMS;
+		for (int j = 0; j < n_real; j++)
 		{
 			vec v_tmp(tmp_coords.coords[j][0], tmp_coords.coords[j][1], tmp_coords.coords[j][2]);
-			if ((v_tmp[0] != 0 || v_tmp[1] != 0) || (v_tmp[2] != 0))
-				tmp_vina.coords.push_back(v_tmp);
+			tmp_vina.coords.push_back(v_tmp);
 		}
 		results_vina.push_back(tmp_vina);
 		if (i == 0)
@@ -241,7 +245,6 @@ void main_procedure_cl(cache &c, const std::vector<model> &ms, const precalculat
 	grids_ptr->atu = c.atu;		// atu
 	grids_ptr->slope = c.slope; // slope
 	int grids_front;
-#pragma omp parallel for
 	for (int i = GRIDS_SIZE - 1; i >= 0; i--)
 	{
 		for (int j = 0; j < 3; j++)
@@ -279,9 +282,9 @@ void main_procedure_cl(cache &c, const std::vector<model> &ms, const precalculat
 	{
 		throw std::runtime_error("relation too large! please use -DLARGE_BOX in makefile");
 	}
-	assert(ig.m_data.m_i <= 10);
-	assert(ig.m_data.m_j <= 10);
-	assert(ig.m_data.m_k <= 10);
+	// assert(ig.m_data.m_i <= 10);
+	// assert(ig.m_data.m_j <= 10);
+	// assert(ig.m_data.m_k <= 10);
 	ar_cl *ar_ptr = (ar_cl *)malloc(sizeof(ar_cl));
 	for (int i = 0; i < ig.m_data.m_data.size(); i++)
 	{
@@ -944,7 +947,8 @@ void main_procedure_cl(cache &c, const std::vector<model> &ms, const precalculat
 			// clFinish(queue);
 
 			std::vector<output_type> result_vina = cl_to_vina(result_ptrs[ligand_count], result_coords_ptrs[ligand_count],
-															  par.mc.thread, torsion_sizes[ligand_count]);
+															  par.mc.thread, torsion_sizes[ligand_count],
+															  (int)ms[ligand_count].num_movable_atoms());
 			// if empty, something goes wrong in the device part
 			if (result_vina.size() == 0)
 			{
@@ -956,7 +960,6 @@ void main_procedure_cl(cache &c, const std::vector<model> &ms, const precalculat
 			}
 
 			// Write back to vina
-#pragma omp parallel for
 			for (int i = 0; i < par.mc.thread; i++)
 			{
 				// assert(result_vina[i].coords.size()== mis_ptr->)

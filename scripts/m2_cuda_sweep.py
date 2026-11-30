@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 import os, sys, subprocess, math, re, tempfile
 
-BIN   = "/home/melih/Vina-CUDA/Vina-CUDA_v1.1/Vina-GPU-2-1-CUDA"
-SWEEP = "/home/melih/vinagpu_work/sweep"
-LIGA  = "/home/melih/ssbind_data/structures/no_flex/ligandA/{}.mol2"
-LIGB  = "/home/melih/ssbind_data/structures/no_flex/ligandB/{}.mol2"
-TMP   = "/home/melih/.claude/jobs/db59c8aa/tmp/sweeprun"
+BIN   = "$HOME/Vina-CUDA/Vina-CUDA_v1.1/Vina-GPU-2-1-CUDA"
+SWEEP = "$HOME/vinagpu_work/sweep"
+LIGA  = "$HOME/ssbind_data/structures/no_flex/ligandA/{}.mol2"
+LIGB  = "$HOME/ssbind_data/structures/no_flex/ligandB/{}.mol2"
+TMP   = "$HOME/.claude/jobs/db59c8aa/tmp/sweeprun"
 os.makedirs(TMP, exist_ok=True)
 SEED, THREAD, K, TOL, RILC = 12345, 1000, 10, 0.5, 0
 

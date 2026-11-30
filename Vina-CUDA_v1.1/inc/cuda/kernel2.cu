@@ -238,6 +238,8 @@ __global__ void kernel2_update(
 		int blockNumInGrid = gridDim.x * gridDim.y * blockIdx.z + gridDim.x * blockIdx.y +  blockIdx.x;
       
 		int id = blockNumInGrid;
+		if (id >= mis->thread)
+			return;
 
 
 		flo best_e = INFINITY;
@@ -492,7 +494,7 @@ __global__ void kernel2_update(
 					m_gpu_ligand.end,
 					m.atoms,
 					&m_coords,
-					m.ligand.rigid.origin[0],
+					m_gpu_ligand.rigid.origin[0],
 					mis_gpu_cuda.epsilon_fl,
 					mis_gpu_cuda.mutation_amplitude,
 					torsion_size
@@ -506,8 +508,8 @@ __global__ void kernel2_update(
 						&mis_gpu_cuda,
 						torsion_size,
 						max_bfgs_steps,
-						&m_coords,		// shared memory
-						&minus_forces, // shared memory
+						&m_coords,
+						&minus_forces,
 						&m_gpu_ligand.rigid,
 						&grids_cuda
 					);
@@ -525,7 +527,7 @@ __global__ void kernel2_update(
 
 					if (tmp.e < best_e)
 					{				
-						bfgs_optimized(	&candidate,
+						bfgs_optimized(	&tmp,
 								&g,
 								&m,
 								pre,
@@ -533,8 +535,8 @@ __global__ void kernel2_update(
 								&mis_gpu_cuda,
 								torsion_size,
 								max_bfgs_steps,
-								&m_coords,		// shared memory
-								&minus_forces, // shared memory
+								&m_coords,
+								&minus_forces,
 								&m_gpu_ligand.rigid,
 								&grids_cuda
 							);

@@ -1,9 +1,9 @@
 # Need to be modified according to different users
-WORK_DIR=/home/melih/Vina-CUDA/Vina-CUDA_v1.1
+WORK_DIR=$(shell pwd)
 BOOST_LIB_PATH=/usr
-NVCC_COMPILER=/home/melih/cuda126/bin/nvcc
+NVCC_COMPILER=$HOME/cuda126/bin/nvcc
 GRID_DIM=-DGRID_DIM1=64 -DGRID_DIM2=128
-DOCKING_BOX_SIZE=-DSMALL_BOX
+DOCKING_BOX_SIZE=-DMEDIUM_BOX
 
 # Should not be modified
 # Env-compat for the upgraded host (system Boost 1.90 + system gcc 15; nvcc 12.6 host = conda gcc 13.4):
@@ -14,13 +14,13 @@ DOCKING_BOX_SIZE=-DSMALL_BOX
 #  3. LIB2 forces the conda runtime libstdc++.so.6 (which exports __cxa_call_terminate@CXXABI_1.3.15 that
 #     the system libboost_thread needs) via -l:; the conda gcc-tree link-time libstdc++ lacks that symbol.
 #  4. LIB_PATH lists the conda lib dir first (for that libstdc++.so.6) then /usr/lib for the boost .so's.
-BOOST_INC_PATH=-I/home/melih/Vina-CUDA/boost_inc
+BOOST_INC_PATH=-I$(WORK_DIR)/../boost_inc
 VINA_GPU_INC_PATH=-I$(WORK_DIR)/lib -I$(WORK_DIR)/inc/ -I$(WORK_DIR)/inc/cuda
 OPENCL_INC_PATH=
 LIB1=-lboost_program_options -lboost_filesystem -lboost_thread
 LIB2=-l:libstdc++.so.6 -lstdc++fs
 LIB3=-lm -lpthread
-LIB_PATH=-L/home/melih/cuda126/lib -L/usr/lib/x86_64-linux-gnu
+LIB_PATH=-L$HOME/cuda126/lib -L/usr/lib/x86_64-linux-gnu
 SRC=./lib/*.cpp
 SRC_CUDA = ./inc/cuda/kernel1.cu ./inc/cuda/kernel2.cu 
 MACRO=$(GRID_DIM) -DBOOST_TIMER_ENABLE_DEPRECATED #-DDISPLAY_SUCCESS -DDISPLAY_ADDITION_INFO
@@ -32,5 +32,7 @@ out:./main/main.cpp
 	$(NVCC_COMPILER) -o Vina-GPU-2-1-CUDA $(BOOST_INC_PATH) $(VINA_GPU_INC_PATH) $(OPENCL_INC_PATH) $(DOCKING_BOX_SIZE) ./main/main.cpp -O3 $(SRC) $(SRC_CUDA) $(LIB1) $(LIB2) $(LIB3) $(LIB_PATH) $(OPTION) $(MACRO) -DNDEBUG 
 source:./main/main.cpp
 	$(NVCC_COMPILER) -o Vina-GPU-2-1-CUDA $(BOOST_INC_PATH) $(VINA_GPU_INC_PATH) $(OPENCL_INC_PATH) $(DOCKING_BOX_SIZE) ./main/main.cpp -O3 $(SRC) $(SRC_CUDA) $(LIB1) $(LIB2) $(LIB3) $(LIB_PATH) $(OPTION) $(MACRO) -DNDEBUG -DBUILD_KERNEL_FROM_SOURCE
+test_tether_grad:./inc/cuda/tether_grad_gpu_test.cu ./inc/cuda/*.cuh ./inc/*.h
+	$(NVCC_COMPILER) -o test_tether_grad $(VINA_GPU_INC_PATH) $(DOCKING_BOX_SIZE) ./inc/cuda/tether_grad_gpu_test.cu -O2 $(LIB2) $(LIB3) $(LIB_PATH) $(OPTION)
 clean:
-	rm Vina-GPU-2-1-CUDA
+	rm -f Vina-GPU-2-1-CUDA test_tether_grad

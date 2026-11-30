@@ -350,12 +350,16 @@ __device__ flo ig_eval_deriv(				output_type_cl*		x,
 }
 
 __device__ void warpRecude(volatile float* s_y, int tid){
-    s_y[tid] += s_y[tid + 32];
-    s_y[tid] += s_y[tid + 16];
-    s_y[tid] += s_y[tid + 8];
-    s_y[tid] += s_y[tid + 4];
-    s_y[tid] += s_y[tid + 2];
-    s_y[tid] += s_y[tid + 1];
+    if (tid < 16) s_y[tid] += s_y[tid + 16];
+    __syncwarp();
+    if (tid < 8)  s_y[tid] += s_y[tid + 8];
+    __syncwarp();
+    if (tid < 4)  s_y[tid] += s_y[tid + 4];
+    __syncwarp();
+    if (tid < 2)  s_y[tid] += s_y[tid + 2];
+    __syncwarp();
+    if (tid < 1)  s_y[tid] += s_y[tid + 1];
+    __syncwarp();
 }
 
 __device__ flo ig_eval_deriv_update_optimal(		output_type_cl*		x,
@@ -412,19 +416,14 @@ __device__ flo ig_eval_deriv_update_optimal(		output_type_cl*		x,
 		__syncthreads();
 
 		warpRecude(e, threadNumInBlock);
-		
-		if(threadNumInBlock == 0){
-				return e[0];
-		}
-		
+		__syncthreads();
+		return e[0];
 	}
 	else {
 		warpRecude(e, threadNumInBlock);
-		if(threadNumInBlock == 0){
-			return e[0];
-		}
+		__syncthreads();
+		return e[0];
 	}
-		
 }
 
 __device__ flo ig_eval_deriv_update_optimized(		output_type_cl*		x,
@@ -714,7 +713,7 @@ __device__ void set_update_optimal(	const				output_type_cl* x,
 
 	//************** branches_set_conf **************//
 	//update nodes in depth-first order
-	for (int current = 0; current < lig_rigid_gpu->num_children + 1; current ++) { // current starts from 1 (namely starts from first child node)
+	for (int current = 1; current < lig_rigid_gpu->num_children + 1; current ++) { // current starts from 1 (namely starts from first child node)
 		int parent = lig_rigid_gpu->parent[current];
 		flo torsion = x->lig_torsion[current - 1]; // torsions are all related to child nodes
 		local_to_lab(	lig_rigid_gpu->origin[current], // 
@@ -959,19 +958,14 @@ __device__ flo eval_interacting_pairs_deriv_update_optimal(  pre_cl*			 pre,  //
 		__syncthreads();
 
 		warpRecude(e, threadNumInBlock);
-
-		if(threadNumInBlock == 0){
-			return e[0];
-		}
+		__syncthreads();
+		return e[0];
 	}
 	else {
 		warpRecude(e, threadNumInBlock);
-
-		if(threadNumInBlock == 0){
-			return e[0];
-		}
+		__syncthreads();
+		return e[0];
 	}
-
 }
 
 __device__ flo eval_interacting_pairs_deriv_update_optimized(  pre_cl*			 pre,  // delete the constant
@@ -1137,46 +1131,49 @@ __device__  void POT_deriv_update(
 			for (int k = 0; k < 3; k++)orientation_derivative_tmp[i][k] += tmp3[k];
 		}
 	}
+	__syncthreads();
 
 	// position_derivative + orientation_derivetive + torsion_derivative
-	for (int i = num_rigid - 1; i >= 0; i--) {// from bottom to top
-		for (int k = 0; k < 3; k++)
-		{
-			position_derivative[i][k] = position_derivative_tmp[i][k]; // self
-			orientation_derivative[i][k] = orientation_derivative_tmp[i][k];
-		}
-
-		// looking for chidren node
-		for (int j = 0; j < num_rigid; j++) {
-			if (lig_rigid_gpu->children_map[i][j] == true) {
-				for (int k = 0; k < 3; k++)
-				{
-					position_derivative[i][k] += position_derivative[j][k]; 
-					orientation_derivative[i][k] += orientation_derivative[j][k];
-				}
-				flo product_out[3];
-				flo origin_temp[3] = {	lig_rigid_gpu->origin[j][0] - lig_rigid_gpu->origin[i][0],
-											lig_rigid_gpu->origin[j][1] - lig_rigid_gpu->origin[i][1],
-											lig_rigid_gpu->origin[j][2] - lig_rigid_gpu->origin[i][2] };
-				product(product_out, origin_temp, position_derivative[j]);
-				for (int k = 0; k < 3; k++)orientation_derivative[i][k] += product_out[k];
-				 // self+children node
+	if (threadNumInBlock == 0) {
+		for (int i = num_rigid - 1; i >= 0; i--) {// from bottom to top
+			for (int k = 0; k < 3; k++)
+			{
+				position_derivative[i][k] = position_derivative_tmp[i][k]; // self
+				orientation_derivative[i][k] = orientation_derivative_tmp[i][k];
 			}
+
+			// looking for chidren node
+			for (int j = 0; j < num_rigid; j++) {
+				if (lig_rigid_gpu->children_map[i][j] == true) {
+					for (int k = 0; k < 3; k++)
+					{
+						position_derivative[i][k] += position_derivative[j][k]; 
+						orientation_derivative[i][k] += orientation_derivative[j][k];
+					}
+					flo product_out[3];
+					flo origin_temp[3] = {	lig_rigid_gpu->origin[j][0] - lig_rigid_gpu->origin[i][0],
+												lig_rigid_gpu->origin[j][1] - lig_rigid_gpu->origin[i][1],
+												lig_rigid_gpu->origin[j][2] - lig_rigid_gpu->origin[i][2] };
+					product(product_out, origin_temp, position_derivative[j]);
+					for (int k = 0; k < 3; k++)orientation_derivative[i][k] += product_out[k];
+					 // self+children node
+				}
+			}
+
+			flo sum = 0;
+			for (int j = 0; j < 3; j++) sum += orientation_derivative[i][j] * lig_rigid_gpu->axis[i][j];
+			torsion_derivative[i] = sum;
+
 		}
 
-		flo sum = 0;
-		for (int j = 0; j < 3; j++) sum += orientation_derivative[i][j] * lig_rigid_gpu->axis[i][j];
-		torsion_derivative[i] = sum;
-
+		for (int k = 0; k < 3; k++)	
+		{
+			g->position[k] = position_derivative[0][k];
+			g->orientation[k] = orientation_derivative[0][k];
+		}
+		for (int k = 0; k < num_torsion; k++) g->lig_torsion[k] = torsion_derivative[k + 1];// no meaning for node 0
 	}
-
-
-	for (int k = 0; k < 3; k++)	
-	{
-		g->position[k] = position_derivative[0][k];
-		g->orientation[k] = orientation_derivative[0][k];
-	}
-	for (int k = 0; k < num_torsion; k++) g->lig_torsion[k] = torsion_derivative[k + 1];// no meaning for node 0
+	__syncthreads();
 }
 
 __device__  void POT_deriv_optimized(	
@@ -1297,8 +1294,8 @@ __device__ flo m_eval_deriv(			output_type_cl*		c,
 			flo uy = m->m_coords.coords[idx][1] - m->tether_ref[ti][1];
 			flo uz = m->m_coords.coords[idx][2] - m->tether_ref[ti][2];
 			flo d = sqrt(ux * ux + uy * uy + uz * uz);
-			flo tol = m->tether_tol[ti];
-			if (d > tol) {
+			flo tol = (m->tether_tol[ti] > 0.0f) ? m->tether_tol[ti] : 0.0f;
+			if (d > tol && d > 0.0f) {
 				flo excess = d - tol;
 				e += m->tether_k[ti] * excess * excess;
 				flo scale = 2.0f * m->tether_k[ti] * excess / d;
@@ -1320,7 +1317,7 @@ __device__ flo m_eval_deriv(			output_type_cl*		c,
 		flo delta = c->lig_torsion[tj] - m->dihedral_ref[di];
 		normalize_angle(&delta);
 		flo ad = fabs(delta);
-		flo dtol = m->dihedral_tol[di];
+		flo dtol = (m->dihedral_tol[di] > 0.0f) ? m->dihedral_tol[di] : 0.0f;
 		if (ad > dtol) {
 			flo excess = ad - dtol;
 			e += m->dihedral_k[di] * excess * excess;
@@ -1347,7 +1344,11 @@ __device__ flo m_eval_deriv_update(		output_type_cl*		c,
 
 ) {
 	
-	set_update(c, m_gpu_rigid, m_coords, m->atoms, m->m_num_movable_atoms, epsilon_fl);
+	__syncthreads();
+	if (threadNumInBlock == 0) {
+		set_update(c, m_gpu_rigid, m_coords, m->atoms, m->m_num_movable_atoms, epsilon_fl);
+	}
+	__syncthreads();
 
 	flo e = ig_eval_deriv_update_optimal(c,
 							g, 
@@ -1391,8 +1392,8 @@ __device__ flo m_eval_deriv_update(		output_type_cl*		c,
 		flo uy = m_coords->coords[idx][1] - m->tether_ref[ti][1];
 		flo uz = m_coords->coords[idx][2] - m->tether_ref[ti][2];
 		flo d = sqrt(ux * ux + uy * uy + uz * uz);
-		flo tol = m->tether_tol[ti];
-		if (d > tol) {
+		flo tol = (m->tether_tol[ti] > 0.0f) ? m->tether_tol[ti] : 0.0f;
+		if (d > tol && d > 0.0f) {
 			flo excess = d - tol;
 			e += m->tether_k[ti] * excess * excess;      // all threads -> *f uniform
 			if (threadNumInBlock == 0) {                 // only thread 0 writes shared forces
@@ -1417,7 +1418,7 @@ __device__ flo m_eval_deriv_update(		output_type_cl*		c,
 		flo delta = c->lig_torsion[tj] - m->dihedral_ref[di];
 		normalize_angle(&delta);
 		flo ad = fabs(delta);
-		flo dtol = m->dihedral_tol[di];
+		flo dtol = (m->dihedral_tol[di] > 0.0f) ? m->dihedral_tol[di] : 0.0f;
 		if (ad > dtol) {
 			flo excess = ad - dtol;
 			e += m->dihedral_k[di] * excess * excess;          // all threads -> e uniform
@@ -1477,8 +1478,8 @@ __device__ flo m_eval_deriv_optimized(		output_type_cl*		c,
 			flo uy = m_coords->coords[idx][1] - m->tether_ref[ti][1];
 			flo uz = m_coords->coords[idx][2] - m->tether_ref[ti][2];
 			flo d = sqrt(ux * ux + uy * uy + uz * uz);
-			flo tol = m->tether_tol[ti];
-			if (d > tol) {
+			flo tol = (m->tether_tol[ti] > 0.0f) ? m->tether_tol[ti] : 0.0f;
+			if (d > tol && d > 0.0f) {
 				flo excess = d - tol;
 				e += m->tether_k[ti] * excess * excess;
 				flo scale = 2.0f * m->tether_k[ti] * excess / d;
@@ -1496,7 +1497,7 @@ __device__ flo m_eval_deriv_optimized(		output_type_cl*		c,
 		flo delta = c->lig_torsion[tj] - m->dihedral_ref[di];
 		normalize_angle(&delta);
 		flo ad = fabs(delta);
-		flo dtol = m->dihedral_tol[di];
+		flo dtol = (m->dihedral_tol[di] > 0.0f) ? m->dihedral_tol[di] : 0.0f;
 		if (ad > dtol) {
 			flo excess = ad - dtol;
 			e += m->dihedral_k[di] * excess * excess;
@@ -1696,7 +1697,7 @@ __device__ inline void get_to_minus(change_cl* a, change_cl* b, const int n)
 
 __device__ inline void get_to_minus_update(change_cl* a, change_cl* b, const int threadNumInBlock, const int threadsPerBlock)
 {
-	//for (int i = 0; i < 3; i++){
+	if (threadNumInBlock == 0) {
 		a->position[0] = -b->position[0];
 		a->position[1] = -b->position[1];
 		a->position[2] = -b->position[2];
@@ -1704,15 +1705,13 @@ __device__ inline void get_to_minus_update(change_cl* a, change_cl* b, const int
 		a->orientation[0] = -b->orientation[0];
 		a->orientation[1] = -b->orientation[1];
 		a->orientation[2] = -b->orientation[2];
-	//}
-	//for (int i = threadNumInBlock; i < 3; i= i + threadsPerBlock)a->orientation[i] = -b->orientation[i];
-	for (int i = 0; i < MAX_NUM_OF_LIG_TORSION; i += 2) {
-		a->lig_torsion[i] = -b->lig_torsion[i];
-		a->lig_torsion[i+1] = -b->lig_torsion[i+1];
-		a->flex_torsion[i] = -b->flex_torsion[i];
-		a->lig_torsion[i+1] = -b->lig_torsion[i+1];
+		for (int i = 0; i < MAX_NUM_OF_FLEX_TORSION; i++)
+			a->flex_torsion[i] = -b->flex_torsion[i];
 	}
-	//for (int i = threadNumInBlock; i < MAX_NUM_OF_FLEX_TORSION; i = i + threadsPerBlock) a->flex_torsion[i] = -b->flex_torsion[i];
+	for (int i = threadNumInBlock; i < MAX_NUM_OF_LIG_TORSION; i += threadsPerBlock) {
+		a->lig_torsion[i] = -b->lig_torsion[i];
+	}
+	__syncthreads();
 }
 __device__ inline flo to_norm(const change_cl* in, const int n, const int torsion_size)
 {
@@ -1878,9 +1877,11 @@ __device__ int line_search_lewisoverton_update(			m_cl* 			m_cl_gpu,
 
 	while (true)
 	{
-		//output_type_cl_init_with_output(x, xp);
-		*x = *xp;
-		output_type_cl_increment(x, d, *stp, epsilon_fl, torsion_size);
+		if (threadNumInBlock == 0) {
+			*x = *xp;
+			output_type_cl_increment(x, d, *stp, epsilon_fl, torsion_size);
+		}
+		__syncthreads();
 		/* Evaluate the function and gradient values. */
 		*f = m_eval_deriv_update(x,
 			g,
@@ -2538,11 +2539,8 @@ __device__ void bfgs_optimized(	output_type_cl*			x,
 	matrix_set_diagonal(&h, 1);
 
 
-	__shared__ change_cl g_new;
-	g_new = *g;
-
-	__shared__ output_type_cl x_new;
-	x_new = *x ;
+	change_cl g_new = *g;
+	output_type_cl x_new = *x;
 	
 	flo f0 = m_eval_deriv_optimized(x,
 						g,
@@ -2551,8 +2549,8 @@ __device__ void bfgs_optimized(	output_type_cl*			x,
 						grids,
 						mis->hunt_cap,
 						mis->epsilon_fl,
-						m_coords, // shared memory
-						minus_forces,// shared memory
+						m_coords,
+						minus_forces,
 						m_gpu_rigid,
 						grids_cuda
 	);
@@ -2560,13 +2558,10 @@ __device__ void bfgs_optimized(	output_type_cl*			x,
 
 	flo f_orig = f0;
 
-	__shared__ change_cl g_orig;
-	g_orig = *g;
-	__shared__ output_type_cl x_orig;
-	x_orig = *x;
+	change_cl g_orig = *g;
+	output_type_cl x_orig = *x;
 
-	__shared__ change_cl p; 
-	p = *g;
+	change_cl p = *g;
 
 
 	for (int step = 0; step < max_bfgs_steps; step++) {
