@@ -1,12 +1,26 @@
 # Need to be modified according to different users
 WORK_DIR=$(shell pwd)
 BOOST_LIB_PATH=/usr
-# CUDA toolkit root. Override on the command line if yours is elsewhere, for example
+# CUDA toolkit root. Left unset, this takes nvcc from PATH, then the toolkit this fork was
+# built and tested against, then /usr/local/cuda, which is where a standard install puts it.
+# Override on the command line:
 #   make CUDA_HOME=/usr/local/cuda
 # Note for anyone editing this: in a Makefile `$HOME` is read as $(H) followed by OME,
 # so it expands to `OME/...`. Use $(HOME) or a variable like the one below.
-CUDA_HOME ?= $(HOME)/cuda126
+ifeq ($(origin CUDA_HOME), undefined)
+  NVCC_ON_PATH := $(shell command -v nvcc 2>/dev/null)
+  ifneq ($(NVCC_ON_PATH),)
+    CUDA_HOME := $(patsubst %/bin/nvcc,%,$(NVCC_ON_PATH))
+  else ifneq ($(wildcard $(HOME)/cuda126/bin/nvcc),)
+    CUDA_HOME := $(HOME)/cuda126
+  else
+    CUDA_HOME := /usr/local/cuda
+  endif
+endif
 NVCC_COMPILER=$(CUDA_HOME)/bin/nvcc
+ifeq ($(wildcard $(NVCC_COMPILER)),)
+  $(warning nvcc was not found at $(NVCC_COMPILER). Set CUDA_HOME to your CUDA toolkit root.)
+endif
 GRID_DIM=-DGRID_DIM1=64 -DGRID_DIM2=128
 DOCKING_BOX_SIZE=-DMEDIUM_BOX
 
@@ -25,7 +39,7 @@ OPENCL_INC_PATH=
 LIB1=-lboost_program_options -lboost_filesystem -lboost_thread
 LIB2=-l:libstdc++.so.6 -lstdc++fs
 LIB3=-lm -lpthread
-LIB_PATH=-L$(CUDA_HOME)/lib -L/usr/lib/x86_64-linux-gnu
+LIB_PATH=-L$(CUDA_HOME)/lib -L$(CUDA_HOME)/lib64 -L/usr/lib/x86_64-linux-gnu
 SRC=./lib/*.cpp
 SRC_CUDA = ./inc/cuda/kernel1.cu ./inc/cuda/kernel2.cu 
 MACRO=$(GRID_DIM) -DBOOST_TIMER_ENABLE_DEPRECATED #-DDISPLAY_SUCCESS -DDISPLAY_ADDITION_INFO
@@ -41,3 +55,8 @@ test_tether_grad:./inc/cuda/tether_grad_gpu_test.cu ./inc/cuda/*.cuh ./inc/*.h
 	$(NVCC_COMPILER) -o test_tether_grad $(VINA_GPU_INC_PATH) $(DOCKING_BOX_SIZE) ./inc/cuda/tether_grad_gpu_test.cu -O2 $(LIB2) $(LIB3) $(LIB_PATH) $(OPTION)
 clean:
 	rm -f Vina-GPU-2-1-CUDA test_tether_grad
+
+# Print the resolved toolkit without building: make show-cuda
+show-cuda:
+	@echo "CUDA_HOME=$(CUDA_HOME)"
+	@echo "NVCC=$(NVCC_COMPILER)"
