@@ -29,7 +29,7 @@ the CPU fork's `test/engine_checks.sh` (E1, E2) checks.
 | `Vina-CUDA_v1.1/lib/model.cpp`, `model.h` | Tether lists carried on the model |
 | `Vina-CUDA_v1.1/lib/main_procedure_cu.cpp` | Tether data uploaded to the device |
 | `Vina-CUDA_v1.1/inc/kernel2.h` | Kernel signature for the tether arrays |
-| `Vina-CUDA_v1.1/main/main.cpp` | Command-line flags, kept identical to the CPU fork |
+| `Vina-CUDA_v1.1/main/main.cpp` | Command-line flags, kept identical to the CPU fork; the tethered pose window and the far-anchor warning are ported from the CPU engine |
 | `Vina-CUDA_v1.1/Makefile` | Build the added sources |
 
 ## The shared-memory race

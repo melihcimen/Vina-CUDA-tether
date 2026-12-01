@@ -27,6 +27,9 @@ DOCKING_BOX_SIZE=-DMEDIUM_BOX
 # Should not be modified
 # Env-compat for the upgraded host (system Boost 1.90 + system gcc 15; nvcc 12.6 host = conda gcc 13.4):
 #  1. BOOST_INC_PATH points at a boost-ONLY dir (a symlink boost -> /usr/include/boost), NOT /usr/include.
+#     That symlink is committed and its target is absolute, so on a machine whose Boost headers are
+#     somewhere else it dangles and the compile fails on the first boost include. Repoint it
+#     (ln -sfn /your/include/boost ../boost_inc/boost) rather than adding -I/usr/include here.
 #     Adding -I/usr/include would drag the system glibc's <pthread.h> ahead of the conda toolchain's own
 #     glibc headers, and the conda libstdc++ then fails on __GTHREAD_COND_INIT. Isolating boost avoids that.
 #  2. LIB1 drops -lboost_system: Boost.System has been header-only since 1.69, so 1.90 ships no such lib.
