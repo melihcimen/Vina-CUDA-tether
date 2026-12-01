@@ -1,131 +1,90 @@
-<div align="center">
+# Vina-CUDA with scaffold restraints (NVIDIA CUDA)
 
-# Vina-CUDA with Scaffold Restraints (`Vina-CUDA-tether`)
+A native NVIDIA CUDA fork of [Vina-CUDA](https://github.com/HPCLab-933/Vina-CUDA) that adds flat-bottom scaffold restraints: part of a ligand can be kept near reference 3D coordinates (or restrained on selected torsion angles) while the rest of the molecule is searched normally on the GPU.
 
-**Native NVIDIA CUDA port of flat-bottom position & dihedral scaffold tethering — with an upstream shared-memory race fix (`0` `compute-sanitizer` hazards) and full CLI parity to `AutoDock-Vina-tether`.**
+This repository is the **CUDA port** of the feature developed in **[AutoDock-Vina-tether](https://github.com/melihcimen/AutoDock-Vina-tether)**, which is the main project hub for the method, benchmark ledger ([`HEADLINE.md`](https://github.com/melihcimen/AutoDock-Vina-tether/blob/vs-screen/benchmark/HEADLINE.md)), audit checklist, and limitations. The sibling OpenCL port is in **[Vina-GPU-2.1-tether](https://github.com/melihcimen/Vina-GPU-2.1-tether)**. All three engines share the same tether flags and defaults (`k = 5.0`, `tol = 0.5 Å`).
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Backend](https://img.shields.io/badge/Backend-NVIDIA_CUDA-A855F7.svg)](#build--quickstart-linux)
-[![Main Hub](https://img.shields.io/badge/Main_Hub-AutoDock--Vina--tether-0EA5E9.svg)](https://github.com/melihcimen/AutoDock-Vina-tether)
-[![OpenCL Port](https://img.shields.io/badge/OpenCL_Port-Vina--GPU--2.1--tether-10B981.svg)](https://github.com/melihcimen/Vina-GPU-2.1-tether)
-
-[Overview](#overview) • [Upstream Race Fix](#critical-upstream-shared-memory-race-fix) • [3D X-Ray Visual](#real-3d-x-ray-example-valid-rescue-vs-flip-trap) • [Build & Quickstart](#build--quickstart-linux) • [Tether CLI Reference](#tether-cli-reference) • [Upstream Docs](#upstream-vina-cuda-documentation)
-
-</div>
-
----
-
-## Overview
-
-This repository is the **native NVIDIA CUDA port** of the scaffold-restrained docking engine developed in **[`AutoDock-Vina-tether`](https://github.com/melihcimen/AutoDock-Vina-tether)**, built on top of [Vina-CUDA v1.1](https://github.com/HPCLab-933/Vina-CUDA).
-
-It runs smooth $C^1$ **flat-bottom quadratic position and dihedral restraints** directly inside the CUDA BFGS / RILC-BFGS kernels (both single-thread and 32-thread cooperative paths) so conserved congeneric-series scaffolds stay near 3D template anchors while new R-groups explore freely—always reporting clean, penalty-free Vina affinities alongside per-atom `REMARK TETHER DEV` audits.
-
-<p align="center">
-  <img src="docs/media/blind_vs_tethered.gif" alt="Blind Docking vs. Scaffold-Tethered Docking" width="92%">
-</p>
+![Blind docking vs. scaffold-tethered docking](docs/media/blind_vs_tethered.gif)
 
 > [!NOTE]
-> **[`AutoDock-Vina-tether`](https://github.com/melihcimen/AutoDock-Vina-tether)** is the main project hub for the full scientific method, benchmark ledger ([`HEADLINE.md`](https://github.com/melihcimen/AutoDock-Vina-tether/blob/vs-screen/benchmark/HEADLINE.md)), audit checklist, and limitations. This repository provides the drop-in CUDA engine with identical tether flags and defaults.
->
-> **Scope:** Scaffold tethering is ported into `Vina-CUDA_v1.1/`. (`Vina-CUDA_v1.0/`, `QuickVina2-CUDA/`, and `QuickVina-W-CUDA/` remain upstream.)
+> Scaffold restraints are ported into `Vina-CUDA_v1.1/`. (`Vina-CUDA_v1.0/`, `QuickVina2-CUDA/`, and `QuickVina-W-CUDA/` remain upstream.)
 
----
-
-## Critical Upstream Shared-Memory Race Fix
+## Upstream shared-memory race fix
 
 > [!IMPORTANT]
-> While porting scaffold restraints into `Vina-CUDA_v1.1/inc/cuda/quasi_newton.cuh`, we identified a **shared-memory race condition in upstream `Vina-CUDA`'s `bfgs_optimized` kernel**: five arrays (`g_new`, `x_new`, `g_orig`, `x_orig`, `p`) were declared `__shared__` (one shared copy per block) even though `--rilc_bfgs 0` runs 32 independent Monte Carlo trajectories per block, causing trajectories to overwrite one another's intermediate BFGS state.
+> While porting scaffold restraints into `Vina-CUDA_v1.1/inc/cuda/quasi_newton.cuh`, we found a shared-memory race condition in upstream `Vina-CUDA`'s `bfgs_optimized` kernel: five arrays (`g_new`, `x_new`, `g_orig`, `x_orig`, `p`) were declared `__shared__` (one copy per block) while `--rilc_bfgs 0` ran 32 independent trajectories per block, so trajectories overwrote each other's state.
 >
-> Giving each trajectory its own slice resolved the bug:
-> - `compute-sanitizer --tool racecheck`: **hazards → 0 hazards** (`--rilc_bfgs 0`)
-> - `--rilc_bfgs 1`: **aborts → runs cleanly**
-> - Blind docking success across 72 benchmark ligands: **`43/72 (59.7%)` → `55/72 (76.4%)`**
+> Giving each trajectory its own slice fixed the bug:
+> - `compute-sanitizer --tool racecheck`: hazards → **0 hazards** (`--rilc_bfgs 0`)
+> - `--rilc_bfgs 1`: aborts → runs
+> - Blind docking success on 72 benchmark ligands: `43/72 (59.7%)` → **`55/72 (76.4%)`**
 >
-> This is an upstream optimizer fix rather than a tethering effect, and is the single largest measured change in this fork.
+> This is an upstream optimizer fix rather than an effect of tethering, and it is the largest measured change in this fork.
 
----
+## How the restraint works on CUDA
 
-## How the Restraint Works on CUDA
+Inside `Vina-CUDA_v1.1/inc/cuda/quasi_newton.cuh`, the CUDA kernel adds a smooth flat-bottom quadratic penalty and analytical gradient directly into the device optimizer (supporting both single-thread and 32-thread cooperative paths):
 
-Inside `Vina-CUDA_v1.1/inc/cuda/quasi_newton.cuh`, the flat-bottom quadratic energy and analytical gradient are added directly into the device optimizer:
+```math
+E_{\mathrm{pos}} = \sum_{i} k \cdot \max\left(0,\; \|\mathbf{r}_i - \mathbf{r}_{\mathrm{ref},i}\| - \mathrm{tol}\right)^2
+```
 
-$$E_{\text{pos}} = \sum_i k \cdot \max\!\left(0,\; \|\mathbf{r}_i - \mathbf{r}_{\text{ref},i}\| - \text{tol}\right)^2, \qquad E_{\text{dih}} = \sum_j k_{\text{dih}} \cdot \max\!\left(0,\; \left|\operatorname{wrap}(\theta_j - \theta_{\text{ref},j})\right| - \text{tol}_{\text{dih}}\right)^2$$
+```math
+E_{\mathrm{dih}} = \sum_{j} k_{\mathrm{dih}} \cdot \max\left(0,\; \left|\mathrm{wrap}(\theta_j - \theta_{\mathrm{ref},j})\right| - \mathrm{tol}_{\mathrm{dih}}\right)^2
+```
 
-<p align="center">
-  <img src="docs/media/flat_bottom_potential.gif" alt="Flat-Bottom Quadratic Restraint Potential" width="92%">
-</p>
+![Flat-bottom quadratic restraint curve and spring model](docs/media/flat_bottom_potential.gif)
 
-### Real 3D X-Ray Example: Valid Rescue vs. Flip Trap
+### 3D X-ray example (generated with `Vina-CUDA-tether`)
 
-The 360° 3D overlay below was generated directly with **`Vina-CUDA-tether`** on real RCSB PDB X-ray crystal structures (docked from prospective SMILES→3D conformers):
-- **Left (`BRD4`, PDB `3MXF` / JQ1 — Valid Use):** Blind CUDA flips the ligand (`7.14 Å`); tethering the conserved scaffold recovers the crystal pose to **`0.47 Å`**.
-- **Right (`CDK2`, PDB `2A4L` / Roscovitine — Misuse / Flip Trap):** Roscovitine shares the same purine ring as `1H1Q`, but its experimental binding mode is rotated in the pocket—forcing the template anchors locks it into the wrong orientation (`5.55 Å`).
+The 360° overlay below compares blind vs. tethered poses from `Vina-CUDA-tether` on real RCSB PDB X-ray structures (starting from SMILES-generated 3D conformers):
+- **Left (`BRD4`, PDB `3MXF` / JQ1 — conserved mode):** blind docking flips the molecule (`7.14 Å`), while tethering the shared core recovers the crystal pose (`0.47 Å`).
+- **Right (`CDK2`, PDB `2A4L` / Roscovitine — flipped mode):** Roscovitine shares the same purine ring as `1H1Q`, but binds in a rotated orientation in the crystal, so forcing the template anchors locks it into the wrong pose (`5.55 Å`).
 
-<p align="center">
-  <img src="docs/media/crystal_3d_overlay.gif" alt="Real 3D X-Ray Crystal Overlay from Vina-CUDA-tether" width="92%">
-</p>
+![3D X-ray pose comparison from Vina-CUDA-tether](docs/media/crystal_3d_overlay.gif)
 
-<details>
-<summary><b>Three-Engine Ecosystem & 5-Step Pipeline Diagram</b></summary>
-<br>
-<p align="center">
-  <img src="docs/media/ecosystem_pipeline.png" alt="Three-Engine Ecosystem and Workflow" width="96%">
-</p>
-</details>
-
----
-
-## Build & Quickstart (Linux)
-
-### 1. Build `Vina-CUDA_v1.1` from Source
+## Build and quickstart (Linux)
 
 ```bash
 git clone https://github.com/melihcimen/Vina-CUDA-tether.git
 cd Vina-CUDA-tether/Vina-CUDA_v1.1
 
-# Edit WORK_DIR, BOOST_LIB_PATH, NVCC_COMPILER, and GPU arch (-arch=sm_89, etc.) in Makefile as needed,
-# or override directly on the command line (works with system CUDA toolkits e.g. CUDA 12.x / 13.x):
+# Edit WORK_DIR / BOOST_LIB_PATH / NVCC_COMPILER in Makefile, or override on the command line:
 make clean
 make source -j8 \
     NVCC_COMPILER=/usr/local/cuda/bin/nvcc \
     OPTION="-arch=sm_89 -Xcompiler -w -DBOOST_TIMER_ENABLE_DEPRECATED"
 ```
 
-> [!TIP]
-> Match `-arch=sm_XX` to your NVIDIA GPU (e.g., `sm_80` for A100, `sm_86` for RTX 30xx, `sm_89` for RTX 40xx), and set `ulimit -s unlimited` (or `ulimit -s 8192`) before running.
+Match `-arch=sm_XX` to your NVIDIA GPU (for example `sm_80` for A100, `sm_86` for RTX 30xx, `sm_89` for RTX 40xx), and run `ulimit -s unlimited` (or `ulimit -s 8192`) before docking.
 
-### 2. Single-Ligand Tethered Docking
+### Single-ligand tethered docking
 
 ```bash
 ulimit -s unlimited
 
-# Step 1: Align an analog onto a crystallized template and write anchor coords
+# 1. Align an analog onto a known template and write anchor coordinates
 ./Vina-GPU-2-1-CUDA --prepare_tether \
     --ref template.mol2 --analog analog.mol2 \
     --scaffold_mol2 core.mol2 \
     --out_ligand aligned.mol2 --out_ref analog_ref.txt
 
-# Step 2: Convert aligned.mol2 -> aligned.pdbqt (Meeko) and dock on NVIDIA GPU
+# 2. Convert aligned.mol2 -> aligned.pdbqt (Meeko) and dock on GPU
 ./Vina-GPU-2-1-CUDA \
-    --receptor receptor.pdbqt \
-    --ligand aligned.pdbqt \
-    --out docked.pdbqt \
+    --receptor receptor.pdbqt --ligand aligned.pdbqt --out docked.pdbqt \
     --center_x 10.0 --center_y 20.0 --center_z 15.0 \
     --size_x 18.0 --size_y 18.0 --size_z 18.0 \
     --thread 8000 --rilc_bfgs 0 --seed 42 \
     --tether_reference analog_ref.txt --tether_k 5.0 --tether_tol 0.5
 ```
 
-### 3. Batch Screening (`--ligand_directory` + `--ref_dir`)
+### Batch screening (`--ligand_directory` + `--ref_dir`)
 
 ```bash
 ./Vina-GPU-2-1-CUDA \
     --receptor receptor.pdbqt \
-    --ligand_directory ./ligands_pdbqt \
-    --output_directory ./docked_out \
-    --ref_dir ./tether_refs \
-    --out_table results_summary.csv \
+    --ligand_directory ./ligands_pdbqt --output_directory ./docked_out \
+    --ref_dir ./tether_refs --out_table results.csv \
     --center_x 10.0 --center_y 20.0 --center_z 15.0 \
     --size_x 18.0 --size_y 18.0 --size_z 18.0 \
     --thread 8000 --rilc_bfgs 0 --seed 42 \
@@ -133,39 +92,34 @@ ulimit -s unlimited
 ```
 
 > [!WARNING]
-> **Three Practical Notes:**
-> 1. **`--tether_file` uses Vina's internal movable atom order**, NOT PDBQT file line numbers (see [`AutoDock-Vina-tether` — A trap in `--tether_file`](https://github.com/melihcimen/AutoDock-Vina-tether#important-a-trap-in---tether_file)). Always generate `--tether_file` via `benchmark/make_tether_file.py` in the CPU repository.
-> 2. **Use `--rilc_bfgs 0`** for the race-checked standard BFGS kernel (`compute-sanitizer --tool racecheck`: 0 hazards). `--rilc_bfgs 1` is significantly faster on large batches via cooperative warp execution, though upstream `rilc_bfgs_update` has not been race-audited to the same level.
-> 3. **Use `--tether_rank clean` (default)** when exact pose-filtering parity with CPU `AutoDock-Vina-tether` is required (see [Limitation #8](https://github.com/melihcimen/AutoDock-Vina-tether#limitations-and-negative-results)).
+> 1. **`--tether_file` uses Vina's internal movable-atom numbering**, not PDBQT line numbers. Use `benchmark/make_tether_file.py` in [`AutoDock-Vina-tether`](https://github.com/melihcimen/AutoDock-Vina-tether#a-trap-in---tether_file) instead of writing indices by hand.
+> 2. **Use `--rilc_bfgs 0`** for the race-checked BFGS path (`compute-sanitizer --tool racecheck`: 0 hazards). `--rilc_bfgs 1` is faster on large batches, though upstream `rilc_bfgs_update` has not been race-audited to the same level.
+> 3. **Use `--tether_rank clean` (default)** when you need identical mode filtering across CPU and GPU engines (see [Limitation 8](https://github.com/melihcimen/AutoDock-Vina-tether#limitations-and-negative-results)).
 
----
-
-## Tether CLI Reference
+## Tether CLI flags
 
 | Flag | Default | Description |
 | :--- | :---: | :--- |
-| `--tether_reference <file>` | — | Coordinate-based scaffold anchors (`x y z`); resolved internally against loaded ligand coords |
-| `--tether_file <file>` | — | Atom-indexed anchors (`atom x y z tol`) using Vina's internal movable atom indices |
+| `--tether_reference <file>` | — | Coordinate-based anchors (`x y z`), resolved internally to ligand atoms |
+| `--tether_file <file>` | — | Atom-indexed anchors (`atom x y z tol`) in Vina internal movable-atom order |
 | `--tether_k <float>` | `5.0` | Position tether force constant (`kcal/mol/Å²`); `0` disables restraint |
-| `--tether_tol <float>` | `0.5` | Flat-bottom tolerance radius (`Å`) with zero penalty |
-| `--tether_resolve_tol <float>` | `0.3` | Coordinate-matching refusal radius for `--tether_reference` (`Å`) |
-| `--tether_ambiguity_tol <float>` | `0.5` | Minimum gap between nearest and second-nearest atom matches (`Å`) |
-| `--tether_rank <mode>` | `clean` | Output ranking mode: `clean`, `penalized`, `filtered`, `deviation` |
+| `--tether_tol <float>` | `0.5` | Flat-bottom tolerance radius (`Å`) |
+| `--tether_resolve_tol <float>` | `0.3` | Matching radius for `--tether_reference` (`Å`) |
+| `--tether_ambiguity_tol <float>` | `0.5` | Minimum gap to second-nearest atom match (`Å`) |
+| `--tether_rank <mode>` | `clean` | Pose ranking: `clean`, `penalized`, `filtered`, or `deviation` |
 | `--dihedral_tether_file <file>` | — | Torsion-angle tether file (`torsion_index ref_deg [tol_deg]`) |
-| `--dihedral_tether_k <float>` | `5.0` | Dihedral tether force constant (`kcal/mol/rad²`) |
-| `--dihedral_tether_tol <float>` | `10.0` | Default dihedral flat-bottom tolerance (`degrees`) |
-| `--ref_dir <dir>` | — | Batch mode directory of `<stem>_ref.txt` files paired with `--ligand_directory` |
-| `--out_table <csv>` | — | Batch CSV summary (`id, tethered, affinity, num_modes, status`) |
-| `--prepare_tether` / `--cluster_ligands` | `off` | Built-in C++ scaffold clustering, subgraph matching & Kabsch alignment tools |
+| `--dihedral_tether_k <float>` | `5.0` | Dihedral force constant (`kcal/mol/rad²`) |
+| `--dihedral_tether_tol <float>` | `10.0` | Default dihedral tolerance (`degrees`) |
+| `--ref_dir <dir>` | — | Batch directory of `<stem>_ref.txt` files paired with `--ligand_directory` |
+| `--out_table <csv>` | — | Batch results CSV (`id, tethered, affinity, num_modes, status`) |
+| `--prepare_tether` / `--cluster_ligands` | `off` | Built-in C++ scaffold clustering, subgraph matching, and Kabsch alignment |
 
-What is upstream vs. added is documented file-by-file in [`CHANGES.md`](CHANGES.md).
+Added and modified files are listed in [`CHANGES.md`](CHANGES.md).
 
----
-
-## Upstream Vina-CUDA Documentation
+## Upstream Vina-CUDA documentation
 
 <details>
-<summary><b>Click to expand the original upstream Vina-CUDA documentation (Architecture, Benchmarks, Tutorials, Multi-GPU & Changelog)</b></summary>
+<summary>Expand original upstream Vina-CUDA documentation (architecture, tutorials, multi-GPU, changelog)</summary>
 
 <br>
 
@@ -228,12 +182,10 @@ Upstream notes: GPU memory limits threads `<= 10,000`, box `<= 70×70×70`, liga
 
 </details>
 
----
+## License and citations
 
-## License & Citations
+Distributed under the Apache License 2.0 (`LICENSE` unchanged). See [`CHANGES.md`](CHANGES.md) for upstream attribution.
 
-Distributed under the **Apache License 2.0** (`LICENSE` unchanged). See [`CHANGES.md`](CHANGES.md) for upstream attribution.
-
-* Li, C.; Wang, Y.; Xing, H.; Wang, Y.; Wang, Y.; Ye, J. *"Vina-CUDA: An Efficient Program with in-Depth Utilization of GPU to Accelerate Molecular Docking."* J. Chem. Inf. Model. 2025, 65, 10, 4751–4759. DOI: [10.1021/acs.jcim.4c01933](https://doi.org/10.1021/acs.jcim.4c01933).
-* Trott, O. & Olson, A. J. *"AutoDock Vina: improving the speed and accuracy of docking with a new scoring function, efficient optimization, and multithreading."* J. Comput. Chem. 31.2 (2010): 455–461.
-* Tang, S. et al. *"Vina-GPU 2.1: towards further optimizing docking speed and precision of AutoDock Vina and its derivatives."* IEEE/ACM TCBB (2024).
+* Li, C.; Wang, Y.; Xing, H.; Wang, Y.; Wang, Y.; Ye, J. "Vina-CUDA: An Efficient Program with in-Depth Utilization of GPU to Accelerate Molecular Docking." *J. Chem. Inf. Model.* 2025, 65, 10, 4751–4759. DOI: [10.1021/acs.jcim.4c01933](https://doi.org/10.1021/acs.jcim.4c01933).
+* Trott, O. & Olson, A. J. "AutoDock Vina: improving the speed and accuracy of docking with a new scoring function, efficient optimization, and multithreading." *J. Comput. Chem.* 31.2 (2010): 455–461.
+* Tang, S. et al. "Vina-GPU 2.1: towards further optimizing docking speed and precision of AutoDock Vina and its derivatives." *IEEE/ACM TCBB* (2024).
