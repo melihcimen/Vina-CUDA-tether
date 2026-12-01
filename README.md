@@ -1,5 +1,7 @@
 # Vina-CUDA with scaffold restraints (NVIDIA CUDA)
 
+[![build](https://github.com/melihcimen/Vina-CUDA-tether/actions/workflows/tether-ci.yml/badge.svg?branch=vs-screen)](https://github.com/melihcimen/Vina-CUDA-tether/actions/workflows/tether-ci.yml)
+
 A native NVIDIA CUDA fork of [Vina-CUDA](https://github.com/HPCLab-933/Vina-CUDA) that adds flat-bottom scaffold restraints: part of a ligand can be kept near reference 3D coordinates (or restrained on selected torsion angles) while the rest of the molecule is searched normally on the GPU.
 
 This repository is the **CUDA port** of the feature developed in **[AutoDock-Vina-tether](https://github.com/melihcimen/AutoDock-Vina-tether)**, which is the main project hub for the method, benchmark ledger ([`HEADLINE.md`](https://github.com/melihcimen/AutoDock-Vina-tether/blob/vs-screen/benchmark/HEADLINE.md)), audit checklist, and limitations. The sibling OpenCL port is in **[Vina-GPU-2.1-tether](https://github.com/melihcimen/Vina-GPU-2.1-tether)**. All three engines share the same tether flags and defaults (`k = 5.0`, `tol = 0.5 Å`).
