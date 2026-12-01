@@ -1,107 +1,239 @@
-# Vina-CUDA with scaffold restraints
+<div align="center">
 
-This is a fork of [Vina-CUDA](https://github.com/HPCLab-933/Vina-CUDA) that adds
-restrained docking: part of a ligand can be held near coordinates you supply while the
-rest is searched normally. It is the CUDA port of the feature developed in
-**[AutoDock-Vina-tether](https://github.com/melihcimen/AutoDock-Vina-tether)**, which is
-the entry point. Go there for the method, the flags, the benchmark, the results and the
-limitations. This repository exists so the CUDA engine has the same feature with the
-same flags and the same defaults.
+# Vina-CUDA with Scaffold Restraints (`Vina-CUDA-tether`)
 
-While porting, a shared-memory race was found in upstream's `bfgs_optimized`: five
-arrays were declared `__shared__`, one copy per block, while `--rilc_bfgs 0` runs 32
-independent trajectories per block. Each trajectory now has its own slice.
-`compute-sanitizer --tool racecheck` goes from reporting hazards to 0 hazards,
-`--rilc_bfgs 1` goes from aborting to running, and blind docking success over 72 ligands
-goes from 43/72 to 55/72. That is a defect in upstream code, not in the added feature,
-and it is the largest measured effect in this project.
+**Native NVIDIA CUDA port of flat-bottom position & dihedral scaffold tethering — with an upstream shared-memory race fix (`0` `compute-sanitizer` hazards) and full CLI parity to `AutoDock-Vina-tether`.**
 
-What is upstream and what was added is listed in [`CHANGES.md`](CHANGES.md). The license
-is upstream's, Apache 2.0, unchanged.
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Backend](https://img.shields.io/badge/Backend-NVIDIA_CUDA-A855F7.svg)](#build--quickstart-linux)
+[![Main Hub](https://img.shields.io/badge/Main_Hub-AutoDock--Vina--tether-0EA5E9.svg)](https://github.com/melihcimen/AutoDock-Vina-tether)
+[![OpenCL Port](https://img.shields.io/badge/OpenCL_Port-Vina--GPU--2.1--tether-10B981.svg)](https://github.com/melihcimen/Vina-GPU-2.1-tether)
 
-Build instructions, requirements and the original documentation follow below, as
-published by the upstream authors.
+[Overview](#overview) • [Upstream Race Fix](#critical-upstream-shared-memory-race-fix) • [3D X-Ray Visual](#real-3d-x-ray-example-valid-rescue-vs-flip-trap) • [Build & Quickstart](#build--quickstart-linux) • [Tether CLI Reference](#tether-cli-reference) • [Upstream Docs](#upstream-vina-cuda-documentation)
+
+</div>
 
 ---
 
+## Overview
+
+This repository is the **native NVIDIA CUDA port** of the scaffold-restrained docking engine developed in **[`AutoDock-Vina-tether`](https://github.com/melihcimen/AutoDock-Vina-tether)**, built on top of [Vina-CUDA v1.1](https://github.com/HPCLab-933/Vina-CUDA).
+
+It runs smooth $C^1$ **flat-bottom quadratic position and dihedral restraints** directly inside the CUDA BFGS / RILC-BFGS kernels (both single-thread and 32-thread cooperative paths) so conserved congeneric-series scaffolds stay near 3D template anchors while new R-groups explore freely—always reporting clean, penalty-free Vina affinities alongside per-atom `REMARK TETHER DEV` audits.
+
+<p align="center">
+  <img src="docs/media/blind_vs_tethered.gif" alt="Blind Docking vs. Scaffold-Tethered Docking" width="92%">
+</p>
+
+> [!NOTE]
+> **[`AutoDock-Vina-tether`](https://github.com/melihcimen/AutoDock-Vina-tether)** is the main project hub for the full scientific method, benchmark ledger ([`HEADLINE.md`](https://github.com/melihcimen/AutoDock-Vina-tether/blob/vs-screen/benchmark/HEADLINE.md)), audit checklist, and limitations. This repository provides the drop-in CUDA engine with identical tether flags and defaults.
+>
+> **Scope:** Scaffold tethering is ported into `Vina-CUDA_v1.1/`. (`Vina-CUDA_v1.0/`, `QuickVina2-CUDA/`, and `QuickVina-W-CUDA/` remain upstream.)
+
+---
+
+## Critical Upstream Shared-Memory Race Fix
+
+> [!IMPORTANT]
+> While porting scaffold restraints into `Vina-CUDA_v1.1/inc/cuda/quasi_newton.cuh`, we identified a **shared-memory race condition in upstream `Vina-CUDA`'s `bfgs_optimized` kernel**: five arrays (`g_new`, `x_new`, `g_orig`, `x_orig`, `p`) were declared `__shared__` (one shared copy per block) even though `--rilc_bfgs 0` runs 32 independent Monte Carlo trajectories per block, causing trajectories to overwrite one another's intermediate BFGS state.
+>
+> Giving each trajectory its own slice resolved the bug:
+> - `compute-sanitizer --tool racecheck`: **hazards → 0 hazards** (`--rilc_bfgs 0`)
+> - `--rilc_bfgs 1`: **aborts → runs cleanly**
+> - Blind docking success across 72 benchmark ligands: **`43/72 (59.7%)` → `55/72 (76.4%)`**
+>
+> This is an upstream optimizer fix rather than a tethering effect, and is the single largest measured change in this fork.
+
+---
+
+## How the Restraint Works on CUDA
+
+Inside `Vina-CUDA_v1.1/inc/cuda/quasi_newton.cuh`, the flat-bottom quadratic energy and analytical gradient are added directly into the device optimizer:
+
+$$E_{\text{pos}} = \sum_i k \cdot \max\!\left(0,\; \|\mathbf{r}_i - \mathbf{r}_{\text{ref},i}\| - \text{tol}\right)^2, \qquad E_{\text{dih}} = \sum_j k_{\text{dih}} \cdot \max\!\left(0,\; \left|\operatorname{wrap}(\theta_j - \theta_{\text{ref},j})\right| - \text{tol}_{\text{dih}}\right)^2$$
+
+<p align="center">
+  <img src="docs/media/flat_bottom_potential.gif" alt="Flat-Bottom Quadratic Restraint Potential" width="92%">
+</p>
+
+### Real 3D X-Ray Example: Valid Rescue vs. Flip Trap
+
+The 360° 3D overlay below was generated directly with **`Vina-CUDA-tether`** on real RCSB PDB X-ray crystal structures (docked from prospective SMILES→3D conformers):
+- **Left (`BRD4`, PDB `3MXF` / JQ1 — Valid Use):** Blind CUDA flips the ligand (`7.14 Å`); tethering the conserved scaffold recovers the crystal pose to **`0.47 Å`**.
+- **Right (`CDK2`, PDB `2A4L` / Roscovitine — Misuse / Flip Trap):** Roscovitine shares the same purine ring as `1H1Q`, but its experimental binding mode is rotated in the pocket—forcing the template anchors locks it into the wrong orientation (`5.55 Å`).
+
+<p align="center">
+  <img src="docs/media/crystal_3d_overlay.gif" alt="Real 3D X-Ray Crystal Overlay from Vina-CUDA-tether" width="92%">
+</p>
+
+<details>
+<summary><b>Three-Engine Ecosystem & 5-Step Pipeline Diagram</b></summary>
+<br>
+<p align="center">
+  <img src="docs/media/ecosystem_pipeline.png" alt="Three-Engine Ecosystem and Workflow" width="96%">
+</p>
+</details>
+
+---
+
+## Build & Quickstart (Linux)
+
+### 1. Build `Vina-CUDA_v1.1` from Source
+
+```bash
+git clone https://github.com/melihcimen/Vina-CUDA-tether.git
+cd Vina-CUDA-tether/Vina-CUDA_v1.1
+
+# Edit WORK_DIR, BOOST_LIB_PATH, NVCC_COMPILER, and GPU arch (-arch=sm_89, etc.) in Makefile as needed,
+# or override directly on the command line (works with system CUDA toolkits e.g. CUDA 12.x / 13.x):
+make clean
+make source -j8 \
+    NVCC_COMPILER=/usr/local/cuda/bin/nvcc \
+    OPTION="-arch=sm_89 -Xcompiler -w -DBOOST_TIMER_ENABLE_DEPRECATED"
+```
+
+> [!TIP]
+> Match `-arch=sm_XX` to your NVIDIA GPU (e.g., `sm_80` for A100, `sm_86` for RTX 30xx, `sm_89` for RTX 40xx), and set `ulimit -s unlimited` (or `ulimit -s 8192`) before running.
+
+### 2. Single-Ligand Tethered Docking
+
+```bash
+ulimit -s unlimited
+
+# Step 1: Align an analog onto a crystallized template and write anchor coords
+./Vina-GPU-2-1-CUDA --prepare_tether \
+    --ref template.mol2 --analog analog.mol2 \
+    --scaffold_mol2 core.mol2 \
+    --out_ligand aligned.mol2 --out_ref analog_ref.txt
+
+# Step 2: Convert aligned.mol2 -> aligned.pdbqt (Meeko) and dock on NVIDIA GPU
+./Vina-GPU-2-1-CUDA \
+    --receptor receptor.pdbqt \
+    --ligand aligned.pdbqt \
+    --out docked.pdbqt \
+    --center_x 10.0 --center_y 20.0 --center_z 15.0 \
+    --size_x 18.0 --size_y 18.0 --size_z 18.0 \
+    --thread 8000 --rilc_bfgs 0 --seed 42 \
+    --tether_reference analog_ref.txt --tether_k 5.0 --tether_tol 0.5
+```
+
+### 3. Batch Screening (`--ligand_directory` + `--ref_dir`)
+
+```bash
+./Vina-GPU-2-1-CUDA \
+    --receptor receptor.pdbqt \
+    --ligand_directory ./ligands_pdbqt \
+    --output_directory ./docked_out \
+    --ref_dir ./tether_refs \
+    --out_table results_summary.csv \
+    --center_x 10.0 --center_y 20.0 --center_z 15.0 \
+    --size_x 18.0 --size_y 18.0 --size_z 18.0 \
+    --thread 8000 --rilc_bfgs 0 --seed 42 \
+    --tether_k 5.0 --tether_tol 0.5
+```
+
+> [!WARNING]
+> **Three Practical Notes:**
+> 1. **`--tether_file` uses Vina's internal movable atom order**, NOT PDBQT file line numbers (see [`AutoDock-Vina-tether` — A trap in `--tether_file`](https://github.com/melihcimen/AutoDock-Vina-tether#important-a-trap-in---tether_file)). Always generate `--tether_file` via `benchmark/make_tether_file.py` in the CPU repository.
+> 2. **Use `--rilc_bfgs 0`** for the race-checked standard BFGS kernel (`compute-sanitizer --tool racecheck`: 0 hazards). `--rilc_bfgs 1` is significantly faster on large batches via cooperative warp execution, though upstream `rilc_bfgs_update` has not been race-audited to the same level.
+> 3. **Use `--tether_rank clean` (default)** when exact pose-filtering parity with CPU `AutoDock-Vina-tether` is required (see [Limitation #8](https://github.com/melihcimen/AutoDock-Vina-tether#limitations-and-negative-results)).
+
+---
+
+## Tether CLI Reference
+
+| Flag | Default | Description |
+| :--- | :---: | :--- |
+| `--tether_reference <file>` | — | Coordinate-based scaffold anchors (`x y z`); resolved internally against loaded ligand coords |
+| `--tether_file <file>` | — | Atom-indexed anchors (`atom x y z tol`) using Vina's internal movable atom indices |
+| `--tether_k <float>` | `5.0` | Position tether force constant (`kcal/mol/Å²`); `0` disables restraint |
+| `--tether_tol <float>` | `0.5` | Flat-bottom tolerance radius (`Å`) with zero penalty |
+| `--tether_resolve_tol <float>` | `0.3` | Coordinate-matching refusal radius for `--tether_reference` (`Å`) |
+| `--tether_ambiguity_tol <float>` | `0.5` | Minimum gap between nearest and second-nearest atom matches (`Å`) |
+| `--tether_rank <mode>` | `clean` | Output ranking mode: `clean`, `penalized`, `filtered`, `deviation` |
+| `--dihedral_tether_file <file>` | — | Torsion-angle tether file (`torsion_index ref_deg [tol_deg]`) |
+| `--dihedral_tether_k <float>` | `5.0` | Dihedral tether force constant (`kcal/mol/rad²`) |
+| `--dihedral_tether_tol <float>` | `10.0` | Default dihedral flat-bottom tolerance (`degrees`) |
+| `--ref_dir <dir>` | — | Batch mode directory of `<stem>_ref.txt` files paired with `--ligand_directory` |
+| `--out_table <csv>` | — | Batch CSV summary (`id, tethered, affinity, num_modes, status`) |
+| `--prepare_tether` / `--cluster_ligands` | `off` | Built-in C++ scaffold clustering, subgraph matching & Kabsch alignment tools |
+
+What is upstream vs. added is documented file-by-file in [`CHANGES.md`](CHANGES.md).
+
+---
+
+## Upstream Vina-CUDA Documentation
+
+<details>
+<summary><b>Click to expand the original upstream Vina-CUDA documentation (Architecture, Benchmarks, Tutorials, Multi-GPU & Changelog)</b></summary>
+
+<br>
+
 # Vina-CUDA
 ## Introduction
-In this project, we propose **Vina-CUDA, QuickVina2-CUDA, and QuickVina-W-CUDA** based on [Vina-GPU 2.1, QuickVina2-GPU 2.1, and QuickVina-W-GPU 2.1](https://github.com/DeltaGroupNJUPT/Vina-GPU-2.1), which aims to further enhance Vina-GPU 2.1 and its variants docking speed by optimizing its core algorithms through deep utilization of GPU hardware features, thereby reducing the cost of virtual screening and increasing the efficiency of drug design. 
+In this project, we propose **Vina-CUDA, QuickVina2-CUDA, and QuickVina-W-CUDA** based on [Vina-GPU 2.1, QuickVina2-GPU 2.1, and QuickVina-W-GPU 2.1](https://github.com/DeltaGroupNJUPT/Vina-GPU-2.1), which aims to further enhance Vina-GPU 2.1 and its variants docking speed by optimizing its core algorithms through deep utilization of GPU hardware features, thereby reducing the cost of virtual screening and increasing the efficiency of drug design.
+
 ![Vina-CUDA](./image/Vina-CUDA.png)
 
 ## Case Study
-The AutoDock-GPU dataset includes diverse compounds from databases such as CASF-2013 and PDB, spanning a wide range of ligand complexities and target characteristics. It has been widely used in studies as it provides a comprehensive assessment of molecular docking program's performance and accuracy. 
+The AutoDock-GPU dataset includes diverse compounds from databases such as CASF-2013 and PDB, spanning a wide range of ligand complexities and target characteristics.
+
 ### Environment and Parameter Configuration
-Software: CUDA version 12.2, BOOST version 1.77.0, 192GB of RAM, and gcc version 9.4.0. The receptor was processed using the prepare\_receptor module from ADFRsuite-1.0 (http://ccsb.scripps.edu/adfr/downloads/), which removes water molecules, adds hydrogens, and assigns charges. The ligand was prepared using the mk\_prepare\_ligand.py script from Meeko (http://github.com/forlilab/Meeko), which performs hydrogen addition and charge assignment with the following command: -i ligand.sdf -o ligand.pdbqt. The receptor's docking center and box size were set to default values.
-### The Acceleration and Accuracy of Vina-CUDA and its derivatives
-* The runtime acceleration of Vina-CUDA, QuickVina2-CUDA, and QuickVina-W-CUDA comprae with the Vina-GPU 2.1, QuickVina 2-GPU 2.1 and QuickVina-W-GPU 2.1 in [Autodock-GPU](https://enodo.org/records/4031961), [CASF-2016](https://www.pdbbind.org.cn/index.php), [PPARG, Astex, and PoseBuster](https://github.com/dptech-corp/Uni-Dock-Benchmarks) librarys.
-![Vina-CUDA](./image/docking_runtime_for_program_update.png)
-* Accuracy comparison of Vina-CUDA, QuickVina2-CUDA, and QuickVina-W-CUDA on AutoDock-GPU dataset.
-![Vina-CUDA](./image/Autodck-GPU-RSMD-SCORE-Result.png)
- ## Tutorials
- ### Compiling and Running for Linux
- **Note**: At least 8M stack size is needed. To change the stack size, use `ulimit -s 8192`.
- #### 1.Common configuration
- 1. install [boost library](https://www.boost.org/) (Current Version is 1.77.0)
- 2. install [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) (Current Version: v12.2)   **Note**: CUDA library can be usually in `/usr/local/cuda` for NVIDIA GPU cards.
- 3. install [GCC](https://gcc.gnu.org/)(Current Version is gcc (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0)
- 4. install [python3](https://www.python.org/downloads/) (for runing the Multi_GPU_docking.py)
+Software: CUDA version 12.2, BOOST version 1.77.0, 192GB of RAM, and gcc version 9.4.0. Receptors prepared with ADFRsuite `prepare_receptor`; ligands prepared with Meeko (`mk_prepare_ligand.py -i ligand.sdf -o ligand.pdbqt`).
 
- #### 2.Vina-CUDA，QuickVina2-CUDA, and QuickVina-W-CUDA Compilation and Running
- 1. cd Vina-CUDA/QuickVina2-CUDA/QuickVina-W-CUDA folder, open the corresponding Makefile file and change the following information: 
-       1. `$WORK_DIR` : Set as your working directory (eg: path/of/your/work/directory/Vina-CUDA);
-       2. `$BOOST_LIB_PATH` : Set to the path where the BOOST library is located (eg: path/of/BOOST/boost_1_77_0);
-       3. `$NVCC_COMPILER` : Set to the path of the NVCC compiler (eg: /usr/local/cuda-12.2/bin/nvcc).
-       4. `$GRID_DIM`: Set to the size of kernel grid, eg.,-DGRID_DIM1=64, -DGRID_DIM2=128. (**Note**: `GRID_DIM1*GRID_DIM2` must be equal to the value of `thread` in the run command)
-       5. `$DOCKING_BOX_SIZE`: Set to the `-DSAMLL_BOX` or `-DLARGE_BOX`. (**Note**: Please select the appropriate docking box according to the GPU memory size, otherwise an insufficient memory error may occur when the thread value is large.)
- 2. Save the Makefile and type `make clean` and `make source -jthread` to build `$(VINA_CUDA_METHODS)`/`$(QuickVina2-CUDA_METHODS)`/`$(QuickVina-W-CUDA_METHODS)` that compile the kernel files on the fly (this would take some time at the first use).
- 3. After a successful compiling (there may be some warnings about the BOOST library, which can usually be ignored without affecting the normal operation of the programme), you will see the `$(Vina-GPU-2-1-CUDA)`/ `$(QuickVina2-GPU-2-1-CUDA)`/`$(Vina-GPU-2-1-W-CUDA)` in the work directory.
- 4. In the work directory,type `$(Vina-GPU-2-1-CUDA)`/ `$(QuickVina2-GPU-2-1-CUDA)`/`$(Vina-GPU-2-1-W-CUDA) --config ./input_file_example/1u1b_config.txt` to run the Vina-CUDA method. (**Note**: the default value of thread is 8192 for Vina-CUDA and QuickVina2-CUDA, QuickVina-W-CUDA is 6500)
- 5. once you successfully run `$(VINA_CUDA_METHODS)`/`$(QuickVina2-CUDA_METHODS)`/`$(QuickVina-W-CUDA_METHODS)`, its runtime can be further reduced by typing `make clean` and `make` to build it without compiling kernel files.
- 6. other compile options:
+### Acceleration and Accuracy of Vina-CUDA and its Derivatives
+* Runtime acceleration compared with Vina-GPU 2.1 across AutoDock-GPU, CASF-2016, PPARG, Astex, and PoseBusters:
+![Vina-CUDA runtime](./image/docking_runtime_for_program_update.png)
 
-|Options| Description|
-|--|--|
-| -g | debug|
-|-DTIME_ANALYSIS|output runtime analysis in `gpu_runtime.log`|
-|-DDISPLAY_ADDITION_INFO|print addition information|
-|-GRID_DIM|set the grid size (the value of `GRID_DIM1*GRID_DIM2`,eg. 64*128 must equal to the value of `thread`(eg. 8192) parameter)|
-|-DSAMLL_BOX|the volume of the searching box less than 30/30/30 (will take less GPU memory)|
-|-DLARGE_BOX|the volume of the searching box less than 70/70/70 (will take more GPU memory)
+* Accuracy comparison on the AutoDock-GPU dataset:
+![Vina-CUDA accuracy](./image/Autodck-GPU-RSMD-SCORE-Result.png)
 
-### Windows
-The usage on the Windows platform can be referenced from the Vina-GPU 2.1 [documentation](https://github.com/DeltaGroupNJUPT/Vina-GPU-2.1?tab=readme-ov-file#windows) .
+## Tutorials (Linux)
+**Note:** At least 8M stack size is needed (`ulimit -s 8192`).
+1. Install Boost, CUDA Toolkit, GCC, and Python 3 (optional, for `Multi_GPU_docking.py`).
+2. Inside `Vina-CUDA_v1.1` (or `QuickVina2-CUDA` / `QuickVina-W-CUDA`), configure `WORK_DIR`, `BOOST_LIB_PATH`, `NVCC_COMPILER`, `GRID_DIM` (`GRID_DIM1*GRID_DIM2 == thread`), and box size (`-DSMALL_BOX` / `-DLARGE_BOX`) in `Makefile`.
+3. Run `make clean && make source -j8`, then run with `--config ./input_file_example/1u1b_config.txt`.
 
-## Multi_GPU_docking Usage 
-1. cd `Multi_GPU_Docking_Procedure` folder and open the `Multi_GPU_docking.py` file (**Note**: Multi_GPU_docking scripts based on [PyVina]https://github.com/Pixelatory/PyVina);
-2. Configuring the absolute path of the docking program, the small molecule library path , the protein path , the GPU_ID value, and the thread value; (**Note**: Proteins and ligands are pdbqt files that have been processed in advance.)
-3. Save the `Multi_GPU_docking.py` file and type ` python3 Multi_GPU_docking.py`. after runing, check the `output` folder.
+| Compile Option | Description |
+| :--- | :--- |
+| `-g` | Debug symbols |
+| `-DTIME_ANALYSIS` | Output runtime analysis in `gpu_runtime.log` |
+| `-DDISPLAY_ADDITION_INFO` | Print additional diagnostics |
+| `-DGRID_DIM1/2` | Kernel grid size (`GRID_DIM1 * GRID_DIM2 == thread`) |
+| `-DSMALL_BOX` | Box volume `< 30×30×30` (lower GPU memory) |
+| `-DLARGE_BOX` | Box volume `< 70×70×70` (higher GPU memory) |
 
+## Multi-GPU Docking Usage
+1. Open `Multi_GPU_Docking_Procedure/Multi_GPU_docking.py` (based on PyVina).
+2. Configure paths to the binary, ligand library, receptor, `GPU_ID`, and `thread`.
+3. Run `python3 Multi_GPU_docking.py` and inspect `output/`.
 
-## Command Usage Notes
-|Arguments| Description|Default value
-|--|--|--|
-|--config | the config file (in .txt format) that contains all the following arguments for the convenience of use| no default
-| --receptor | the recrptor file (in .pdbqt format)| no default
-|--ligand| the ligand file (in .pdbqt fotmat)| no default
-|--ligand_directory| this path specifies the directory of all the input ligands(in .pdbqt format) | no default
-|--output_directory| this path specifies the directory of the output ligands | no default
-|--thread| the scale of parallelism (docking lanes)|8192
-|--search_depth| the number of searching iterations in each docking lane| heuristically determined
-|--center_x/y/z|the center of searching box in the receptor|no default
-|--size_x/y/z|the volume of the searching box|no default 
-|--rilc_bfgs| 1 is the rilc_bfgs optimization algorithm; 0 is the bfgs optimization algorithm | 1
+## Upstream Command Usage & Limitations
+| Argument | Description | Default |
+| :--- | :--- | :---: |
+| `--config` | Config file (`.txt`) | — |
+| `--receptor` / `--ligand` | Receptor / single ligand `.pdbqt` | — |
+| `--ligand_directory` / `--output_directory` | Batch input / output directories | — |
+| `--thread` | Parallel docking lanes | `8192` (`<= 10000`) |
+| `--search_depth` | Search iterations per lane | heuristic |
+| `--center_x/y/z`, `--size_x/y/z` | Search box center & dimensions | `<= 70×70×70` |
+| `--rilc_bfgs` | `1` = RILC-BFGS, `0` = BFGS | `1` |
 
-## Limitation
-1. Since the number of threads, the size of the docking box, and the ligand atom number are directly related to the GPU memory allocation in the program, their values should not exceed 10,000, 70×70×70, and 100, respectively.
-2. Due to the variability of random seed values, the docking score error ranges from 0.1 to 0.5 in each run (this phenomenon also occurs in Vina-GPU 2.1).
+Upstream notes: GPU memory limits threads `<= 10,000`, box `<= 70×70×70`, ligand atoms `<= 100`.
 
-## Changelog
-- 2024-10-12: Release [Vina-CUDA v1.0].
-- 2024-11-21: Upload source codes of Vina-CUDA (added source code for QuickVina-W-CUDA and QuickVina2-CUDA).
-- 2025-01-10: Release [Vina-CUDA v1.1] (added optimized BFGS optimization algorithm).
+## Upstream Changelog
+* `2024-10-12`: Release Vina-CUDA v1.0.
+* `2024-11-21`: Added QuickVina-W-CUDA and QuickVina2-CUDA.
+* `2025-01-10`: Release Vina-CUDA v1.1 (added optimized BFGS algorithm).
 
-## Citation
-* Li, C.; Wang, Y.; Xing, H.; Wang, Y.; Wang, Y.; Ye, J. Vina-CUDA: An Efficient Program with in-Depth Utilization of GPU to Accelerate Molecular Docking. J. Chem. Inf. Model. 2025, 65, 10, 4751–4759, DOI: 10.1021/acs.jcim.4c01933.
-* Trott, Oleg, and Arthur J. Olson. "AutoDock Vina: improving the speed and accuracy of docking with a new scoring function, efficient optimization, and multithreading." Journal of computational chemistry 31.2 (2010): 455-461.
-* Tang S, Ding J, Zhu X, et al. Vina-GPU 2.1: towards further optimizing docking speed and precision of AutoDock Vina and its derivatives[J]. IEEE/ACM Transactions on Computational Biology and Bioinformatics, 2024.
+</details>
+
+---
+
+## License & Citations
+
+Distributed under the **Apache License 2.0** (`LICENSE` unchanged). See [`CHANGES.md`](CHANGES.md) for upstream attribution.
+
+* Li, C.; Wang, Y.; Xing, H.; Wang, Y.; Wang, Y.; Ye, J. *"Vina-CUDA: An Efficient Program with in-Depth Utilization of GPU to Accelerate Molecular Docking."* J. Chem. Inf. Model. 2025, 65, 10, 4751–4759. DOI: [10.1021/acs.jcim.4c01933](https://doi.org/10.1021/acs.jcim.4c01933).
+* Trott, O. & Olson, A. J. *"AutoDock Vina: improving the speed and accuracy of docking with a new scoring function, efficient optimization, and multithreading."* J. Comput. Chem. 31.2 (2010): 455–461.
+* Tang, S. et al. *"Vina-GPU 2.1: towards further optimizing docking speed and precision of AutoDock Vina and its derivatives."* IEEE/ACM TCBB (2024).
