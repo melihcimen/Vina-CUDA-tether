@@ -1,7 +1,12 @@
 # Need to be modified according to different users
 WORK_DIR=$(shell pwd)
 BOOST_LIB_PATH=/usr
-NVCC_COMPILER=$HOME/cuda126/bin/nvcc
+# CUDA toolkit root. Override on the command line if yours is elsewhere, for example
+#   make CUDA_HOME=/usr/local/cuda
+# Note for anyone editing this: in a Makefile `$HOME` is read as $(H) followed by OME,
+# so it expands to `OME/...`. Use $(HOME) or a variable like the one below.
+CUDA_HOME ?= $(HOME)/cuda126
+NVCC_COMPILER=$(CUDA_HOME)/bin/nvcc
 GRID_DIM=-DGRID_DIM1=64 -DGRID_DIM2=128
 DOCKING_BOX_SIZE=-DMEDIUM_BOX
 
@@ -20,7 +25,7 @@ OPENCL_INC_PATH=
 LIB1=-lboost_program_options -lboost_filesystem -lboost_thread
 LIB2=-l:libstdc++.so.6 -lstdc++fs
 LIB3=-lm -lpthread
-LIB_PATH=-L$HOME/cuda126/lib -L/usr/lib/x86_64-linux-gnu
+LIB_PATH=-L$(CUDA_HOME)/lib -L/usr/lib/x86_64-linux-gnu
 SRC=./lib/*.cpp
 SRC_CUDA = ./inc/cuda/kernel1.cu ./inc/cuda/kernel2.cu 
 MACRO=$(GRID_DIM) -DBOOST_TIMER_ENABLE_DEPRECATED #-DDISPLAY_SUCCESS -DDISPLAY_ADDITION_INFO
