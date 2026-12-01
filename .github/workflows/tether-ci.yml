@@ -1,0 +1,44 @@
+# Compiles the CUDA engine on every push. No GPU is needed to compile, only nvcc.
+#
+# This exists because of a specific mistake. A script that edited comments across all
+# three engine repositories deleted six struct field declarations in prepare_tether.cpp,
+# and only the CPU engine was rebuilt afterwards, so the break went unnoticed until an
+# external reviewer pointed it out. A build on every push is the cheapest guard against it.
+#
+# CUDA_HOME is deliberately not set: the Makefile is supposed to find nvcc on PATH by
+# itself, so leaving it unset checks that resolution as well as the compile.
+name: build
+
+on:
+  push:
+    branches: [vs-screen]
+  pull_request:
+    branches: [vs-screen]
+  workflow_dispatch:
+
+jobs:
+  cuda-engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Ubuntu's own packaged toolkit. Its nvcc refuses host compilers newer than it
+      # supports, so g++-12 is installed and passed with -ccbin.
+      - name: Install Boost and the CUDA toolkit
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libboost-all-dev nvidia-cuda-toolkit g++-12
+
+      - name: Record the toolchain
+        run: |
+          nvcc --version | tail -2
+          g++-12 --version | head -1
+          make -C Vina-CUDA_v1.1 show-cuda
+
+      # -arch is set to a concrete architecture only so the compile is deterministic;
+      # the runner has no GPU and nothing is executed.
+      - name: Build
+        working-directory: Vina-CUDA_v1.1
+        run: |
+          make out OPTION="-arch=sm_75 -Xcompiler -w -ccbin g++-12"
+          ls -l Vina-GPU-2-1-CUDA
